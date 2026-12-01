@@ -497,8 +497,8 @@ catalogs:
       specifier: 5.2.1
       version: 5.2.1
     minimatch:
-      specifier: 11.0.3
-      version: 11.0.3
+      specifier: 11.0.8
+      version: 11.0.8
     minimist:
       specifier: 1.2.8
       version: 1.2.8
@@ -2303,7 +2303,7 @@ importers:
         version: 4.18.1
       minimatch:
         specifier: 'catalog:'
-        version: 11.0.3(patch_hash=c45cb487620fa301baed0462b47f93a16cf9e483f0a32d69d91503fbde05179c)
+        version: 11.0.8
       react:
         specifier: 'catalog:'
         version: 18.3.1
@@ -2706,7 +2706,7 @@ importers:
         version: 5.2.1
       minimatch:
         specifier: 'catalog:'
-        version: 11.0.3(patch_hash=c45cb487620fa301baed0462b47f93a16cf9e483f0a32d69d91503fbde05179c)
+        version: 11.0.8
       modmeta-db:
         specifier: 'catalog:'
         version: https://codeload.github.com/Nexus-Mods/modmeta-db/tar.gz/daa8935b6e38e255ec192c908adfce35d47c0336(commander@14.0.3)(encoding-down@6.3.0)(express@4.22.1)(leveldown@5.6.0)(levelup@4.4.0)
@@ -3503,7 +3503,7 @@ importers:
         version: 3.1.1
       minimatch:
         specifier: 'catalog:'
-        version: 11.0.3(patch_hash=c45cb487620fa301baed0462b47f93a16cf9e483f0a32d69d91503fbde05179c)
+        version: 11.0.8
       react-bootstrap:
         specifier: 'catalog:'
         version: 0.33.1(react-dom@18.3.1)(react@18.3.1)
@@ -3804,7 +3804,7 @@ importers:
         version: 5.2.1
       minimatch:
         specifier: 'catalog:'
-        version: 11.0.3(patch_hash=c45cb487620fa301baed0462b47f93a16cf9e483f0a32d69d91503fbde05179c)
+        version: 11.0.8
       mixpanel-browser:
         specifier: 'catalog:'
         version: 2.79.0
@@ -4466,7 +4466,7 @@ importers:
         version: 5.2.1
       minimatch:
         specifier: 'catalog:'
-        version: 11.0.3(patch_hash=c45cb487620fa301baed0462b47f93a16cf9e483f0a32d69d91503fbde05179c)
+        version: 11.0.8
       mixpanel-browser:
         specifier: 'catalog:'
         version: 2.79.0
@@ -5806,6 +5806,9 @@ packages:
 
   '@isaacs/nonrecursive-glob-match@1.0.3':
     resolution: {integrity: sha512-SI7kyKHq4XXDRozw+r9GlRZkia1ZkFrpLW98r2IC2Bpr8YkFGE3fvjzmxCG0x78A++69HmDNrDvSMYBZmHGpKA==}
+
+  '@isaacs/nonrecursive-glob-match@1.1.0':
+    resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
 
   '@jest/diff-sequences@30.0.1':
     resolution: {integrity: sha512-n5H8QLDJ47QqbCNn5SuFjCRDrOLEZ0h8vAHCK5RL9Ls7Xa8AQLa/YxAc9UjFqoEDM48muwtBGjtMY5cr0PLDCw==}
@@ -10139,6 +10142,10 @@ packages:
     resolution: {integrity: sha512-iny/40PEGkNJQ5/Pv6z3nm6FbRAby32GeZRjCUJk2WnNDbgPSTcdI+DDvLqsgBdD4cD5sMtMheqPPnehCCa8Nw==}
     engines: {node: 18 || 20 || >=22}
 
+  minimatch@11.0.8:
+    resolution: {integrity: sha512-nFQuYSTVrGvysVBps5Ih+0BdnYFN/Cj3C816r6+p7yK+FHrVLGE4O4N9AFwykrlNlvM2HYt+Rad1Uiro6h88Ig==}
+    engines: {node: 20 || >=22}
+
   minimist@1.2.8:
     resolution: {integrity: sha512-2yyAR8qBkN3YuheJanUpWC5U3bb5osDywNB8RzDVlDwDHbocAJveqqj1u8+SVD7jkWT4yvsHCpWqqWqAxb0zCA==}
 
@@ -10274,6 +10281,7 @@ packages:
 
   node-abort-controller@3.1.1:
     resolution: {integrity: sha512-AGK2yQKIjRuqnc6VkX2Xj5d+QW8xZ87pa1UK6yA6ouUyuxfHuMP6umE5QK7UmTeOAymo+Zx1Fxiuw9rVx8taHQ==}
+    deprecated: This package is no longer needed on supported Node.js versions. Node.js 16+ includes AbortController and AbortSignal as built-in globals. All Node.js versions requiring this polyfill are end-of-life. Use the built-in globals instead.
 
   node-addon-api@8.5.0:
     resolution: {integrity: sha512-/bRZty2mXUIFY/xU5HLvveNHlswNJej+RnxBjOMkidWfwZzgTbPG1E3K5TOxRLOR+5hX7bSofy8yf1hZevMS8A==}
@@ -12402,12 +12410,15 @@ packages:
 
   yuku-ast@0.8.3:
     resolution: {integrity: sha512-8x34yU5uhHUnJXzy2Qvjvec/vE9BzS0/2khVT1MsLmSLO/P8Q1Wp8IxHv+IhD+HMYETk6kherOSvP4JPWw2joQ==}
+    deprecated: 'Yuku is now one package with one core. Use "yuku" instead: https://yuku.fyi/javascript/. Existing installs keep working but get no more fixes.'
 
   yuku-codegen@0.8.3:
     resolution: {integrity: sha512-okdo5bb+TfebQa4JOjz9QxeT34D6CcBxu8dxaPUdFEKRdLkp+D2Fah2OanepK+XTyPXdmAJzAo9iXvYvZ/5rmg==}
+    deprecated: 'Yuku is now one package with one core. Use "yuku" instead: https://yuku.fyi/javascript/. Existing installs keep working but get no more fixes.'
 
   yuku-parser@0.8.3:
     resolution: {integrity: sha512-KPQcpF9aj77ywlJBIkQWCQ9DObdxnCA8AJdUOmA5CZZx042Xt4+dvbQmPJfWxF3E+KG5dVAZ2fBKuDJ8VsKWgA==}
+    deprecated: 'Yuku is now one package with one core. Use "yuku" instead: https://yuku.fyi/javascript/. Existing installs keep working but get no more fixes.'
 
   zip-stream@4.1.1:
     resolution: {integrity: sha512-9qv4rlDiopXg4E69k+vMHjNN63YFMe9sZMrdlvKnCjlCRWeCBswPPMPUfx+ipsAWq1LXHe70RcbaHdJJpS6hyQ==}
@@ -13733,6 +13744,8 @@ snapshots:
       minipass: 7.1.3
 
   '@isaacs/nonrecursive-glob-match@1.0.3': {}
+
+  '@isaacs/nonrecursive-glob-match@1.1.0': {}
 
   '@jest/diff-sequences@30.0.1': {}
 
@@ -17981,6 +17994,11 @@ snapshots:
   minimatch@11.0.3(patch_hash=c45cb487620fa301baed0462b47f93a16cf9e483f0a32d69d91503fbde05179c):
     dependencies:
       '@isaacs/nonrecursive-glob-match': 1.0.3
+      brace-expansion: 5.0.12
+
+  minimatch@11.0.8:
+    dependencies:
+      '@isaacs/nonrecursive-glob-match': 1.1.0
       brace-expansion: 5.0.12
 
   minimist@1.2.8: {}
