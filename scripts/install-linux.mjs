@@ -5,6 +5,7 @@ import {
   constants,
   cpSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -24,6 +25,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   checkFluffyRecovery,
   importLinuxProfile,
+  readRegularFile,
   recoverFluffyConfiguration,
 } from "./import-linux-profile.mjs";
 
@@ -79,13 +81,14 @@ function recoverLegacyRuntime(installRoot, installedApp, selected) {
   accessSync(executable, constants.X_OK);
   if (entryExists(installedApp))
     throw new Error(`Recovery destination already exists: ${installedApp}`);
-  restoreRuntime(previous, installedApp, identity);
+  publishRuntime(previous, installedApp, identity);
   console.log(`Recovered runtime: ${installedApp}`);
 }
 
-function restoreRuntime(previous, installedApp, identity) {
-  if (!sameDirectory(previous, identity)) throw new Error(`Saved runtime changed: ${previous}`);
-  const notPublished = `Runtime recovery did not publish the selected directory: ${previous}`;
+function publishRuntime(previous, installedApp, identity) {
+  if (!sameDirectory(previous, identity))
+    throw new Error(`Runtime changed before publication: ${previous}`);
+  const notPublished = `Could not move runtime: did not publish the selected directory: ${previous}`;
   // Both directories share a filesystem. mv refuses an entry created after our check.
   try {
     command("mv", ["--no-clobber", "--no-target-directory", "--", previous, installedApp]);
@@ -105,10 +108,9 @@ function interruptedInstalls(installRoot, installedApp) {
       continue;
     const staging = path.join(installRoot, entry.name);
     const marker = path.join(staging, "transaction.json");
-    if (!entryExists(marker) || !lstatSync(marker).isFile()) continue;
     let record;
     try {
-      record = JSON.parse(readFileSync(marker, "utf8"));
+      record = JSON.parse(readRegularFile(marker));
     } catch {
       continue;
     }
@@ -132,7 +134,7 @@ function interruptedInstalls(installRoot, installedApp) {
     if (recoverable.length === 1) {
       const previous = path.join(recoverable[0].staging, "previous");
       validateInstalledApp(previous);
-      restoreRuntime(previous, installedApp, recoverable[0].record.previous);
+      publishRuntime(previous, installedApp, recoverable[0].record.previous);
     }
   }
   return transactions;
@@ -177,7 +179,9 @@ function writeAtomic(filename, content, mode) {
   mkdirSync(path.dirname(filename), { recursive: true });
   const temporary = `${filename}.vortex-native-${process.pid}.tmp`;
   writeFileSync(temporary, content, { mode, flag: "wx" });
+  const info = lstatSync(temporary, { bigint: true });
   renameSync(temporary, filename);
+  return info;
 }
 
 function recover(operation) {
@@ -305,8 +309,17 @@ async function install() {
   const desktop = path.join(applications, desktopId);
   const exec = desktopExec(wrapper);
   mkdirSync(installRoot, { recursive: true });
-  const lock = openSync(path.join(installRoot, ".install.lock"), "a", 0o600);
+  const lock = openSync(
+    path.join(installRoot, ".install.lock"),
+    constants.O_WRONLY |
+      constants.O_CREAT |
+      constants.O_APPEND |
+      constants.O_NOFOLLOW |
+      constants.O_NONBLOCK,
+    0o600,
+  );
   try {
+    if (!fstatSync(lock).isFile()) throw new Error("The installation lock must be a regular file");
     // flock locks this shared file description until the installer closes it or exits.
     const locked = spawnSync("flock", ["--nonblock", "--conflict-exit-code", "73", "3"], {
       encoding: "utf8",
@@ -384,7 +397,7 @@ async function install() {
     let registrationAttempted = false;
     let extensionResult;
     let imported;
-    const changedFiles = new Set();
+    const changedFiles = new Map();
     try {
       if (!selfInstall) {
         staging = mkdtempSync(path.join(installRoot, `.app-install-${process.pid}-`));
@@ -409,14 +422,14 @@ async function install() {
           renameSync(installedApp, previousApp);
           movedPrevious = true;
         }
-        renameSync(path.join(staging, "app"), installedApp);
+        publishRuntime(path.join(staging, "app"), installedApp, transaction.record.candidate);
         movedNew = true;
       }
       if (importProfile) {
         mkdirSync(configHome, { recursive: true });
         imported = importLinuxProfile(importProfile, configHome);
       }
-      writeAtomic(
+      const launcherIdentity = writeAtomic(
         wrapper,
         `#!/bin/sh
 unset LD_PRELOAD LD_LIBRARY_PATH
@@ -427,8 +440,8 @@ exec ${shellQuote(executable)} "$@"
 `,
         0o755,
       );
-      changedFiles.add(wrapper);
-      writeAtomic(
+      changedFiles.set(wrapper, launcherIdentity);
+      const desktopIdentity = writeAtomic(
         desktop,
         `[Desktop Entry]
 Type=Application
@@ -443,7 +456,7 @@ StartupNotify=true
 `,
         0o644,
       );
-      changedFiles.add(desktop);
+      changedFiles.set(desktop, desktopIdentity);
       command("update-desktop-database", [applications], true);
       if (/(^|:)KDE(:|$)/i.test(process.env.XDG_CURRENT_DESKTOP || "")) {
         const cache = spawnSync("kbuildsycoca6", ["--noincremental"], {
@@ -466,8 +479,15 @@ StartupNotify=true
     } catch (error) {
       recover(() => imported?.rollback());
       for (const { filename, saved } of previousFiles) {
-        if (!changedFiles.has(filename)) continue;
+        const installed = changedFiles.get(filename);
+        if (!installed) continue;
         recover(() => {
+          if (entryExists(filename)) {
+            const current = lstatSync(filename, { bigint: true });
+            if (current.dev !== installed.dev || current.ino !== installed.ino) {
+              throw new Error(`Launcher rollback preserved a replacement at ${filename}`);
+            }
+          }
           rmSync(filename, { force: true });
           if (saved) cpSync(saved, filename, { dereference: false, verbatimSymlinks: true });
         });
@@ -480,7 +500,7 @@ StartupNotify=true
           rmSync(installedApp, { recursive: true, force: true });
         });
       if (movedPrevious)
-        recover(() => restoreRuntime(previousApp, installedApp, transaction.record.previous));
+        recover(() => publishRuntime(previousApp, installedApp, transaction.record.previous));
       if (previousHandler) command("xdg-mime", ["default", previousHandler, mimeType], true);
       else if (registrationAttempted) recover(() => restoreUnsetMime(previousMime));
       throw error;

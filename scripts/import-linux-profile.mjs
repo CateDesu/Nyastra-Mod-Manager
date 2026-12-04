@@ -1,11 +1,15 @@
 import { spawnSync } from "node:child_process";
 import {
+  closeSync,
+  constants,
   cpSync,
   existsSync,
+  fstatSync,
   lstatSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -67,7 +71,7 @@ export function checkFluffyRecovery(configHome) {
     const claim = path.dirname(filename);
     let recognized = false;
     try {
-      const record = JSON.parse(readFileSync(path.join(claim, "transaction.json"), "utf8"));
+      const record = JSON.parse(readRegularFile(path.join(claim, "transaction.json")));
       recognized =
         record.version === 1 &&
         lstatSync(claim).isDirectory() &&
@@ -89,16 +93,26 @@ export function checkFluffyRecovery(configHome) {
   }
 }
 
-function importSettingsOwnership(source, destination, staging) {
-  const filename = path.join(source, "local-game-settings.json");
-  let contents;
+export function readRegularFile(filename, encoding = "utf8") {
+  let descriptor;
   try {
-    if (!lstatSync(filename).isFile()) throw new Error("Game settings ownership must be a file");
-    contents = readFileSync(filename, "utf8");
+    descriptor = openSync(
+      filename,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    if (!fstatSync(descriptor).isFile()) throw new Error(`Expected a regular file: ${filename}`);
+    return readFileSync(descriptor, encoding);
   } catch (error) {
-    if (error.code === "ENOENT") return;
-    throw error;
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
   }
+}
+
+function importSettingsOwnership(source, destination, staging) {
+  const contents = readRegularFile(path.join(source, "local-game-settings.json"));
+  if (contents === undefined) return;
   const record = JSON.parse(contents);
   const validProfile = (profile) =>
     profile != null && typeof profile.id === "string" && typeof profile.gameId === "string";
@@ -303,9 +317,9 @@ export function importLinuxProfile(sourceDirectory, configHome) {
       });
     }
     importSettingsOwnership(source, destination, staging);
-    const startup = path.join(source, "startup.json");
-    if (existsSync(startup)) {
-      const original = JSON.parse(readFileSync(startup, "utf8"));
+    const startup = readRegularFile(path.join(source, "startup.json"));
+    if (startup !== undefined) {
+      const original = JSON.parse(startup);
       const copied = Object.fromEntries(
         ["disableGPU", "maxMemory", "startMinimized", "storeVersion"]
           .filter((key) => original[key] !== undefined)
@@ -340,18 +354,20 @@ export function importLinuxProfile(sourceDirectory, configHome) {
       );
     }
     if (!entryExists(fluffy) && existsSync(oldFluffy)) {
-      if (lstatSync(oldFluffy).isSymbolicLink())
+      if (!lstatSync(oldFluffy).isFile())
         throw new Error("Fluffy configuration must be a regular file");
       mkdirSync(path.dirname(fluffy), { recursive: true, mode: 0o700 });
       const temporary = mkdtempSync(path.join(path.dirname(fluffy), ".fluffy-import-"));
       try {
         const candidate = path.join(temporary, "fluffy.json");
         cpSync(oldFluffy, candidate, { force: false, errorOnExist: true });
+        const bytes = readRegularFile(candidate, null);
+        if (bytes === undefined) throw new Error("The staged Fluffy configuration disappeared");
         const info = lstatSync(candidate, { bigint: true });
         const ownership = {
           dev: String(info.dev),
           ino: String(info.ino),
-          bytes: readFileSync(candidate),
+          bytes,
         };
         linkSync(candidate, fluffy);
         copiedFluffy = ownership;

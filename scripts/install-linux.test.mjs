@@ -917,14 +917,25 @@ for (const boundary of ["old-rename", "new-publish"]) {
         hook,
         `
 const fs = require('node:fs');
+const child = require('node:child_process');
 const rename = fs.renameSync;
+const spawnSync = child.spawnSync;
+function pause(source, destination) {
+  fs.writeFileSync(process.env.READY, JSON.stringify({source, destination}));
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+}
 fs.renameSync = (source, destination) => {
   const result = rename(source, destination);
-  const old = source === process.env.APP && /(?:\\/previous|\\.app-previous-\\d+)$/.test(destination);
-  const published = destination === process.env.APP && /\\.app-install-[^/]+\\/app$/.test(source);
-  if ((process.env.BOUNDARY === 'old-rename' && old) || (process.env.BOUNDARY === 'new-publish' && published)) {
-    fs.writeFileSync(process.env.READY, JSON.stringify({source, destination}));
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+  if (process.env.BOUNDARY === 'old-rename' && source === process.env.APP && destination.endsWith('/previous')) {
+    pause(source, destination);
+  }
+  return result;
+};
+child.spawnSync = (command, args, options) => {
+  const result = spawnSync(command, args, options);
+  const [source, destination] = args.slice(-2);
+  if (process.env.BOUNDARY === 'new-publish' && command === 'mv' && result.status === 0 && destination === process.env.APP) {
+    pause(source, destination);
   }
   return result;
 };
@@ -1216,3 +1227,65 @@ ${moveFails ? 'echo "mv: not replacing destination" >&2; exit 1' : "exit 0"}
     }
   });
 }
+
+test("installation leaves a directory that appears during runtime publication", () => {
+  const f = fixture();
+  try {
+    const mv = path.join(f.bin, "mv");
+    writeFileSync(mv, '#!/bin/sh\nmkdir "$NEW_APP" || exit 1\nexec /usr/bin/mv "$@"\n');
+    chmodSync(mv, 0o755);
+    const result = f.run(f.source, { NEW_APP: f.app });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /did not publish/);
+    assert.deepEqual(readdirSync(f.app), []);
+    assert.equal(existsSync(f.wrapper), false);
+  } finally {
+    f.clean();
+  }
+});
+
+test("installer does not open a symbolic installation lock", () => {
+  const f = fixture();
+  try {
+    const lock = path.join(path.dirname(f.app), ".install.lock");
+    const outside = path.join(f.root, "outside");
+    mkdirSync(path.dirname(lock), { recursive: true });
+    symlinkSync(outside, lock);
+    const result = f.run();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /ELOOP/);
+    assert.equal(existsSync(outside), false);
+    assert.equal(existsSync(f.app), false);
+  } finally {
+    f.clean();
+  }
+});
+
+test("desktop registration failure preserves independently replaced launchers", () => {
+  const f = fixture();
+  try {
+    assert.equal(f.run().status, 0);
+    const mime = path.join(f.bin, "xdg-mime");
+    writeFileSync(
+      mime,
+      `#!${process.execPath}
+const fs = require('node:fs');
+if (process.argv[2] === 'query') process.stdout.write('old.desktop');
+else if (process.argv[3] === 'io.github.CateDesu.NyastraModManager.desktop') {
+  for (const target of [process.env.WRAPPER, process.env.DESKTOP]) {
+    fs.writeFileSync(target + '.replacement', 'independent launcher');
+    fs.renameSync(target + '.replacement', target);
+  }
+  process.exit(1);
+}
+`,
+    );
+    const result = f.run(f.source, { WRAPPER: f.wrapper, DESKTOP: f.desktop });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Launcher rollback preserved a replacement/);
+    assert.equal(readFileSync(f.wrapper, "utf8"), "independent launcher");
+    assert.equal(readFileSync(f.desktop, "utf8"), "independent launcher");
+  } finally {
+    f.clean();
+  }
+});

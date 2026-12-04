@@ -811,3 +811,28 @@ await test("claim recovery refuses a saved entry replaced after rollback", () =>
     f.clean();
   }
 });
+
+await test("does not follow a metadata symlink introduced during profile copy", () => {
+  const f = fixture();
+  const originalCopy = fs.cpSync;
+  try {
+    const metadata = path.join(f.source, "startup.json");
+    const outside = path.join(f.root, "outside.json");
+    writeFileSync(outside, '{"disableGPU":true}');
+    fs.cpSync = (...args) => {
+      const result = originalCopy(...args);
+      if (args[0] === path.join(f.source, "plugins")) {
+        rmSync(metadata);
+        symlinkSync(outside, metadata);
+      }
+      return result;
+    };
+    syncBuiltinESMExports();
+    assert.throws(() => importLinuxProfile(f.source, f.config), { code: "ELOOP" });
+    assert.equal(existsSync(path.join(f.config, "NyastraModManager")), false);
+  } finally {
+    fs.cpSync = originalCopy;
+    syncBuiltinESMExports();
+    f.clean();
+  }
+});
