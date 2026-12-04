@@ -44,7 +44,7 @@ import { relaunch } from "./cli";
 import { getVortexPath } from "./getVortexPath";
 import { hashFile } from "./hash/host";
 import { betterIpcMain } from "./ipc";
-import { openUrlString, openFile, showItemInFolder } from "./open";
+import { openUrlString, openFile, openSteamLaunchUrl, showItemInFolder } from "./open";
 import { createUpdateChecker } from "./updateCheck";
 import { closeView, extraWebViews, registerView } from "./webview";
 
@@ -200,6 +200,10 @@ export function init(fs: FileSystem) {
 
   betterIpcMain.on("shell:openUrl", (_event, url) => {
     openUrlString(url);
+  });
+
+  betterIpcMain.on("shell:openSteamLaunchUrl", (_event, url) => {
+    openSteamLaunchUrl(url);
   });
 
   betterIpcMain.on("shell:openFile", (_event, filePath) => {

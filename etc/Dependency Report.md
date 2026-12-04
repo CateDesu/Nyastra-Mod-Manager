@@ -48,7 +48,7 @@ This is a list of all modules leaked by Vortex to extensions. Any module listed 
 | dayjs | 1.11.20 |
 | dequal | 2.0.3 |
 | dnd-core | 9.5.1 |
-| dompurify | 3.4.17 |
+| dompurify | 3.5.0 |
 | draggabilly | 2.4.1 |
 | drivelist | 10.0.2 |
 | electron-context-menu | 3.6.1 |
@@ -58,9 +58,10 @@ This is a list of all modules leaked by Vortex to extensions. Any module listed 
 | feedparser | 2.3.0 |
 | fs-extra | 9.1.0 |
 | fuzzball | 1.4.0 |
-| glob | 14.0.3 |
+| glob | 14.0.7 |
 | got | 15.0.5 |
 | graphlib | 2.1.8 |
+| html-entities | 2.6.0 |
 | i18next | 26.3.4 |
 | i18next-fs-backend | 2.6.6 |
 | i18next-v4-format-converter | 1.1.2 |
@@ -78,7 +79,7 @@ This is a list of all modules leaked by Vortex to extensions. Any module listed 
 | lodash | 4.18.1 |
 | markdown-ast | 0.2.1 |
 | memoize-one | 5.2.1 |
-| minimatch | 11.0.3 |
+| minimatch | 11.0.10 |
 | mixpanel-browser | 2.79.0 |
 | modmeta-db | 0.9.3 |
 | node-7z | 0.8.1 |
@@ -128,7 +129,7 @@ This is a list of all modules leaked by Vortex to extensions. Any module listed 
 | vortex-parse-ini | link:../../packages/parse-ini |
 | winston | 2.4.7 |
 | write-file-atomic | 3.0.3 |
-| ws | 7.5.13 |
+| ws | 7.5.14 |
 | xml2js | 0.5.0 |
 | xxhash-addon | 2.1.0 |
 | zod | 4.6.6 |

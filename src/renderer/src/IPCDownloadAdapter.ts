@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { access, mkdir, open, rename, stat } from "node:fs/promises";
+import { access, mkdir, open, rename, rmdir, stat } from "node:fs/promises";
 import * as path from "node:path";
 
 import { unknownToError } from "@vortex/shared";
@@ -761,8 +761,11 @@ export class IPCDownloadAdapter {
   ): Promise<void> {
     try {
       const [urlPart] = rawUrls[0].toString().split("<");
-      const [, encodedName] = urlPart.split("|");
-      const rawName = encodedName !== undefined && encodedName !== "" ? encodedName : fileNameHint;
+      const [, encodedName, temporaryId] = urlPart.split("|");
+      if (!/^nyastra-blob-[a-zA-Z0-9]{6}$/.test(temporaryId ?? "")) {
+        throw new Error("browser download has no valid temporary file identifier");
+      }
+      const rawName = encodedName ? decodeURIComponent(encodedName) : fileNameHint;
       if (rawName === undefined || rawName === "") {
         throw new Error("browser download has no file name to adopt");
       }
@@ -771,8 +774,13 @@ export class IPCDownloadAdapter {
       const { id, finalName, size } = await withArchiveMutation(this.#api, async () => {
         const { dlPath, gameIds } = await this.#resolveDownloadTarget(modInfo);
 
-        const blobPath = path.join(getVortexPath("temp"), `${fileName}.tmp`);
-        const finalName = await moveDownloadToFreeName(blobPath, dlPath, fileName);
+        const temporaryDirectory = path.join(getVortexPath("temp"), temporaryId);
+        const finalName = await moveDownloadToFreeName(
+          path.join(temporaryDirectory, "download"),
+          dlPath,
+          fileName,
+        );
+        await rmdir(temporaryDirectory).catch(() => undefined);
         const finalPath = path.join(dlPath, finalName);
         const { size } = await stat(finalPath);
 

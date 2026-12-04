@@ -126,7 +126,12 @@ function init(context: IExtensionContext): boolean {
 
     ipcRenderer.on(
       "received-url",
-      (evt: Electron.IpcRendererEvent, dlUrl: string, fileName?: string) => {
+      (
+        _event: Electron.IpcRendererEvent,
+        dlUrl: string,
+        fileName?: string,
+        temporaryId?: string,
+      ) => {
         try {
           const parsed = new URL(dlUrl);
           if (parsed.pathname === null) {
@@ -138,7 +143,8 @@ function init(context: IExtensionContext): boolean {
           return;
         }
         if (dlUrl.startsWith("blob:")) {
-          dlUrl += "|" + fileName;
+          if (fileName === undefined || temporaryId === undefined) return;
+          dlUrl += `|${encodeURIComponent(fileName)}|${temporaryId}`;
         }
         if (lastURL !== undefined) {
           dlUrl += "<" + lastURL;

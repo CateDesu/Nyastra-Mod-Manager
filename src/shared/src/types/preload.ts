@@ -133,6 +133,8 @@ export interface Shell {
   /** Opens the URL using the default application registered for the protocol */
   openUrl(url: string): void;
 
+  openSteamLaunchUrl(url: string): void;
+
   /** Opens the file using the default application for the file extension */
   openFile(filePath: string): void;
 

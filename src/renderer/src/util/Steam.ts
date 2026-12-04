@@ -72,7 +72,7 @@ class Steam implements IGameStore {
     //  - The directory path which contains the game's executable.
     if (this.isCustomExecObject(appInfo) && appInfo.launchType === "gamestore") {
       const posix = await this.getPosixPath(appInfo);
-      window.api.shell.openUrl(posix);
+      window.api.shell.openSteamLaunchUrl(posix);
       return;
     }
 

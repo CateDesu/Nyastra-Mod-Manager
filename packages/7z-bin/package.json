@@ -1,8 +1,8 @@
 {
   "$schema": "https://www.schemastore.org/package.json",
   "name": "7z-bin",
-  "version": "26.5.0",
-  "description": "7-Zip 26.05 for the Linux x64 runtime",
+  "version": "26.6.0",
+  "description": "7-Zip 26.06 for the Linux x64 runtime",
   "private": true,
   "main": "index.cjs",
   "license": "SEE LICENSE IN License.txt",

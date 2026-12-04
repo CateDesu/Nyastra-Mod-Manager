@@ -18,7 +18,7 @@ sudo dnf makecache --refresh
 ```bash
 # Install dependencies.
 sudo dnf group install development-tools
-sudo dnf install git python3 python3-setuptools dotnet-sdk-9.0 gcc g++ fontconfig-devel
+sudo dnf install git python3 python3-setuptools dotnet-sdk-10.0 gcc g++ fontconfig-devel
 ```
 
 ## Verify Install
@@ -36,10 +36,10 @@ After the packages above are installed, continue with [Shared Setup].
 ## Extra Related Resources
 
 - [Fedora package search]
-- [.NET 9 install docs for Fedora]
+- [.NET 10 install docs for Fedora]
 
 [Fedora package search]: https://packages.fedoraproject.org/
 [Shared Setup]: ./shared.md
-[.NET 9 install docs for Fedora]: https://learn.microsoft.com/en-gb/dotnet/core/install/linux-fedora?tabs=dotnet9
+[.NET 10 install docs for Fedora]: https://learn.microsoft.com/en-gb/dotnet/core/install/linux-fedora
 [PR]: https://github.com/Nexus-Mods/Vortex/compare
 [issue]: https://github.com/Nexus-Mods/Vortex/issues/new?assignees=&labels=&projects=&template=bug_report.md&title=

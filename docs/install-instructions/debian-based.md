@@ -21,11 +21,11 @@ sudo apt update
 sudo apt install build-essential git python3 python3-setuptools curl wget libfontconfig-dev
 ```
 
-## .NET 9 SDK
+## .NET 10 SDK
 
 ### Debian
 
-Based on official [.NET 9 install docs for Debian].
+Based on official [.NET 10 install docs for Debian].
 
 ```bash
 # Add Microsoft package feed
@@ -39,18 +39,18 @@ rm packages-microsoft-prod.deb
 # Refresh package lists
 sudo apt update
 
-# Install .NET 9 SDK
-sudo apt install dotnet-sdk-9.0
+# Install .NET 10 SDK
+sudo apt install dotnet-sdk-10.0
 ```
 
 ### Ubuntu-based Distros
 
-Based on official [.NET 9 install docs for Ubuntu].
+Based on official [.NET 10 install docs for Ubuntu].
 
 Try this first:
 
 ```bash
-sudo apt install dotnet-sdk-9.0
+sudo apt install dotnet-sdk-10.0
 ```
 
 If `apt` cannot find the package, add Ubuntu .NET backports and retry.
@@ -65,8 +65,8 @@ sudo add-apt-repository ppa:dotnet/backports
 # Refresh package lists
 sudo apt update
 
-# Install .NET 9 SDK
-sudo apt install dotnet-sdk-9.0
+# Install .NET 10 SDK
+sudo apt install dotnet-sdk-10.0
 ```
 
 ## Verify Install
@@ -84,13 +84,13 @@ After the packages above are installed, continue with [Shared Setup].
 ## Extra Resources
 
 - [Debian package tracker]
-- [.NET 9 install docs for Debian]
+- [.NET 10 install docs for Debian]
 - [Ubuntu .NET backports package repository]
 
 [Shared Setup]: ./shared.md
 [Debian package tracker]: https://tracker.debian.org/
-[.NET 9 install docs for Debian]: https://learn.microsoft.com/en-gb/dotnet/core/install/linux-debian?tabs=dotnet9
-[.NET 9 install docs for Ubuntu]: https://learn.microsoft.com/en-gb/dotnet/core/install/linux-ubuntu-install?tabs=dotnet9
+[.NET 10 install docs for Debian]: https://learn.microsoft.com/en-gb/dotnet/core/install/linux-debian
+[.NET 10 install docs for Ubuntu]: https://learn.microsoft.com/en-gb/dotnet/core/install/linux-ubuntu-install
 [PR]: https://github.com/Nexus-Mods/Vortex/compare
 [issue]: https://github.com/Nexus-Mods/Vortex/issues/new?assignees=&labels=&projects=&template=bug_report.md&title=
 [Ubuntu .NET backports package repository]: https://launchpad.net/~dotnet/+archive/ubuntu/backports

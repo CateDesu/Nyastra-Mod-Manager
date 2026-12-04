@@ -1,10 +1,10 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import * as path from "path";
 import { pathToFileURL } from "url";
 
-import { getErrorMessageOrDefault, PROGRAM_NAME } from "@vortex/shared";
+import { getErrorMessageOrDefault, parseWebUrl, PROGRAM_NAME } from "@vortex/shared";
 import type { IWindow } from "@vortex/shared/state";
-import { app, ipcMain, screen, webContents, BrowserWindow } from "electron";
+import { app, ipcMain, screen, BrowserWindow } from "electron";
 
 import { isQuitting, terminate, terminateAsync } from "./errorHandling";
 import { reportCrash } from "./errorReporting";
@@ -239,10 +239,15 @@ class MainWindow {
       log("error", "failed to load page", { code, description, url });
     });
 
-    const signalUrl = (item: Electron.DownloadItem) => {
+    const signalUrl = (item: Electron.DownloadItem, temporaryId?: string) => {
       if (this.mWindow && !this.mWindow.isDestroyed()) {
         try {
-          this.mWindow.webContents.send("received-url", item.getURL(), item.getFilename());
+          this.mWindow.webContents.send(
+            "received-url",
+            item.getURL(),
+            item.getFilename(),
+            temporaryId,
+          );
         } catch (err) {
           log("warn", "starting download failed", err);
         }
@@ -267,11 +272,25 @@ class MainWindow {
       // unfortunately we have to deal with these events in the main process even though
       // we'll do the work in the renderer
       if (item.getURL().startsWith("blob:")) {
-        // Get download path from store if available, otherwise use system temp
-        const dlPath = app.getPath("temp");
-        item.setSavePath(path.join(dlPath, item.getFilename() + ".tmp"));
-        item.once("done", () => {
-          signalUrl(item);
+        let directory: string;
+        try {
+          directory = mkdtempSync(path.join(app.getPath("temp"), "nyastra-blob-"));
+        } catch (err) {
+          event.preventDefault();
+          log("warn", "could not prepare temporary browser download", err);
+          return;
+        }
+        item.setSavePath(path.join(directory, "download"));
+        item.once("done", (_event, state) => {
+          if (state === "completed") {
+            signalUrl(item, path.basename(directory));
+          } else {
+            try {
+              rmSync(directory, { recursive: true, force: true });
+            } catch (err) {
+              log("warn", "could not remove temporary browser download", err);
+            }
+          }
         });
       } else {
         event.preventDefault();
@@ -283,20 +302,45 @@ class MainWindow {
       if (details.disposition === "background-tab") {
         return { action: "deny" };
       }
-      // Open in external browser (for links with target="_blank")
-      openUrl(new URL(details.url));
+      const url = parseWebUrl(details.url);
+      if (url) openUrl(url);
       return { action: "deny" };
     });
 
-    this.mWindow.webContents.on("will-navigate", (event, url) => {
+    this.mWindow.webContents.on("will-navigate", (event) => {
+      const { url } = event;
       if (url === this.mWindow?.webContents.getURL()) {
         // page-initiated reload of the current page (e.g. the dev HMR
         // fallback in tools/hmr-client.cjs); don't treat it as an external link
         return;
       }
-      log("debug", "navigating to page", url);
-      openUrl(new URL(url));
       event.preventDefault();
+      const external = parseWebUrl(url);
+      if (external) {
+        log("debug", "navigating to page", url);
+        openUrl(external);
+      }
+    });
+
+    const owner = this.mWindow.webContents;
+    owner.on("will-attach-webview", (_event, preferences) => {
+      Object.assign(preferences, {
+        preload: undefined,
+        nodeIntegration: false,
+        nodeIntegrationInWorker: false,
+        nodeIntegrationInSubFrames: false,
+        contextIsolation: true,
+        sandbox: true,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        webviewTag: false,
+      });
+    });
+    owner.on("did-attach-webview", (_event, guest) => {
+      guest.setWindowOpenHandler(({ url, disposition }) => {
+        owner.send("webview-open-url", guest.id, url, disposition);
+        return { action: "deny" };
+      });
     });
 
     this.initEventHandlers();
@@ -315,13 +359,6 @@ class MainWindow {
           resolve(this.mWindow.webContents);
           resolve = undefined!;
         }
-      });
-      ipcMain.on("webview-dom-ready", (evt, id: number) => {
-        const contents = webContents.fromId(id);
-        contents?.setWindowOpenHandler(({ url, disposition }) => {
-          evt.sender.send("webview-open-url", id, url, disposition);
-          return { action: "deny" };
-        });
       });
     });
   }

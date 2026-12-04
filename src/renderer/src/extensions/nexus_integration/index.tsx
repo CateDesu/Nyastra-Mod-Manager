@@ -14,7 +14,12 @@ import type {
 } from "@nexusmods/nexus-api";
 import type NexusT from "@nexusmods/nexus-api";
 import { TimeoutError } from "@nexusmods/nexus-api";
-import { getErrorMessageOrDefault, unknownToError, PROGRAM_NAME } from "@vortex/shared";
+import {
+  getErrorMessageOrDefault,
+  parseWebUrl,
+  unknownToError,
+  PROGRAM_NAME,
+} from "@vortex/shared";
 import PromiseBB from "bluebird";
 import * as fuzz from "fuzzball";
 import type { TFunction } from "i18next";
@@ -1361,11 +1366,8 @@ function init(context: IExtensionContext): boolean {
 
       for (const id of ids) {
         const mod = gameMods[id];
-        if (!mod || !mod.attributes?.url) {
-          return;
-        }
-
-        opn(mod.attributes.url).catch((err) => null);
+        const url = parseWebUrl(mod?.attributes?.url);
+        if (url) window.api.shell.openUrl(url.href);
       }
     },
     (ids) => {
@@ -1380,7 +1382,7 @@ function init(context: IExtensionContext): boolean {
 
       return ids.every((id) => {
         const mod = gameMods[id];
-        return mod && mod.attributes?.source === "website";
+        return mod?.attributes?.source === "website" && parseWebUrl(mod.attributes.url) !== null;
       });
     },
   );

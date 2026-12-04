@@ -1,57 +1,72 @@
-import * as url from "url";
+import { fileURLToPath } from "node:url";
 
+import { parseWebUrl } from "@vortex/shared";
 import { Tag } from "bbcode-to-react";
 import * as React from "react";
 
-import opn from "../../util/opn";
+import type { IBBCodeContext } from ".";
 import { ErrorContext } from "../ErrorBoundary";
 
 class LinkTag extends Tag {
   public toHTML() {
-    let linkUrl = this.renderer.strip(this.params[this.name] || this.getContent(true));
-    if (/javascript:/i.test(linkUrl)) {
-      linkUrl = "";
-    }
+    const url = parseWebUrl(this.linkText());
+    if (!url) return this.getContent();
 
-    if (!linkUrl || !linkUrl.length) {
-      return this.getContent();
-    }
-
+    const href = this.renderer.escape(url.href);
     return this.renderer.context({ linkify: false }, () => [
-      `<a href="${linkUrl}" target="_blank" title="${linkUrl}">`,
+      `<a href="${href}" target="_blank" rel="noopener noreferrer" title="${href}">`,
       this.getContent(),
       "</a>",
     ]);
   }
 
   public toReact() {
-    let linkUrl = this.renderer.strip(this.params[this.name] || this.getContent(true));
-    if (/javascript:/i.test(linkUrl)) {
-      linkUrl = "";
+    const raw = this.linkText();
+    const { callbacks, allowLocal }: IBBCodeContext = this.renderer.options;
+    const web = parseWebUrl(raw);
+    const url = web ?? URL.parse(raw);
+    if (!url) return this.getComponents();
+
+    const callback =
+      url.protocol === "cb:" && callbacks && Object.hasOwn(callbacks, url.host)
+        ? callbacks[url.host]
+        : undefined;
+
+    let localPath: string | undefined;
+    if (allowLocal && url.protocol === "file:") {
+      try {
+        localPath = fileURLToPath(url);
+      } catch {
+        return this.getComponents();
+      }
     }
 
-    if (!linkUrl || !linkUrl.length) {
+    if (web === null && localPath === undefined && typeof callback !== "function") {
       return this.getComponents();
     }
 
-    if (this.name === "email") {
-      linkUrl = `mailto:${linkUrl}`;
-    }
-
-    const title = linkUrl.startsWith("cb:") ? undefined : linkUrl;
-
-    const { callbacks, allowLocal } = this.renderer.options;
     return (
       <ErrorContext.Consumer>
         {(context) => (
           <a
-            href={linkUrl}
-            // tslint:disable-next-line:jsx-no-lambda
+            href={url.href}
             onClick={context.safeCB(
-              (evt) => this.clicked(evt, callbacks, allowLocal),
-              [this.renderer.options],
+              (event: React.MouseEvent<HTMLAnchorElement>) => {
+                event.preventDefault();
+                if (typeof callback === "function") {
+                  const args = url.pathname
+                    ? url.pathname.slice(1).split("/").map(decodeURIComponent)
+                    : [];
+                  callback(...args);
+                } else if (localPath !== undefined) {
+                  window.api.shell.openFile(localPath);
+                } else if (web) {
+                  window.api.shell.openUrl(web.href);
+                }
+              },
+              [url.href, callback, localPath],
             )}
-            title={title}
+            title={typeof callback === "function" ? undefined : url.href}
           >
             {this.getComponents()}
           </a>
@@ -60,36 +75,10 @@ class LinkTag extends Tag {
     );
   }
 
-  private clicked = (evt: React.MouseEvent<any>, callbacks, allowLocal: boolean) => {
-    evt.preventDefault();
-    const uri = evt.currentTarget.href;
-    let parsed: URL;
-    try {
-      parsed = new URL(uri);
-    } catch {
-      // Invalid URL, don't handle it
-      return;
-    }
-    const protocols = allowLocal ? ["http:", "https:", "file:"] : ["http:", "https:"];
-
-    if (parsed.protocol === "cb:" && callbacks?.[parsed.host] !== undefined) {
-      try {
-        if (parsed.pathname === "") {
-          callbacks[parsed.host]();
-        } else {
-          const args = parsed.pathname
-            .slice(1)
-            .split("/")
-            .map((seg) => decodeURIComponent(seg));
-          callbacks[parsed.host](...args);
-        }
-      } catch (err) {
-        throw new Error(`invalid callback url "${uri}"`, { cause: err });
-      }
-    } else if (protocols.includes(parsed.protocol)) {
-      opn(uri).catch((err) => undefined);
-    }
-  };
+  private linkText(): string {
+    const text = this.renderer.strip(this.params[this.name] || this.getContent(true));
+    return this.name === "email" ? `mailto:${text}` : text;
+  }
 }
 
 export default LinkTag;

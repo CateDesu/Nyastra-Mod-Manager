@@ -111,7 +111,7 @@ Current baselines:
 - Runtime: `org.freedesktop.Platform` 25.08
 - BaseApp: `org.electronjs.Electron2.BaseApp` 25.08
 - Node SDK: `org.freedesktop.Sdk.Extension.node22`
-- .NET SDK: `org.freedesktop.Sdk.Extension.dotnet9`
+- .NET SDK: `org.freedesktop.Sdk.Extension.dotnet10`
 
 ## generated-sources.json, generated-nuget-sources.json & Offline Build Behaviour
 

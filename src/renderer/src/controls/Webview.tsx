@@ -266,7 +266,6 @@ export class WebviewEmbed extends React.Component<IWebviewProps & IWebView, {}> 
 
   private domReady = () => {
     this.mContentsId = this.mNode["getWebContentsId"]();
-    ipcRenderer.send("webview-dom-ready", this.mContentsId);
   };
 
   private openUrl = (

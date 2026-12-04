@@ -136,12 +136,13 @@ describe("download finalization", () => {
         h.getStates.mockResolvedValue({ [started.downloadId]: completed });
         await vi.advanceTimersByTimeAsync(200);
       } else {
-        await writeFile(path.join(paths.root, "archive.7z.tmp"), "new");
+        await mkdir(path.join(paths.root, "nyastra-blob-AbCd01"));
+        await writeFile(path.join(paths.root, "nyastra-blob-AbCd01", "download"), "new");
         callbackSpy = vi.fn();
         result = new Promise((resolve) => {
           h.events.emit(
             "start-download",
-            ["blob:https://example.com/file|archive.7z"],
+            ["blob:https://example.com/file|archive.7z|nyastra-blob-AbCd01"],
             { game: "skyrimse" },
             undefined,
             (err, id) => {

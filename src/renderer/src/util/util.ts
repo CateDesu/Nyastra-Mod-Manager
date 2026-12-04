@@ -3,6 +3,7 @@ import * as path from "path";
 
 import Bluebird from "bluebird";
 import { dequal } from "dequal";
+import { decode } from "html-entities";
 import * as _ from "lodash";
 import type * as Redux from "redux";
 import { batch } from "redux-act";
@@ -310,14 +311,7 @@ export function encodeHTML(input: string | undefined): string | undefined {
 }
 
 export function decodeHTML(input: string | undefined): string | undefined {
-  if (input === undefined) {
-    return undefined;
-  }
-  if (convertDiv === undefined) {
-    convertDiv = document.createElement("div");
-  }
-  convertDiv.innerHTML = input;
-  return convertDiv.innerText;
+  return input === undefined ? undefined : decode(input, { scope: "strict" });
 }
 
 const PROP_BLACKLIST = [

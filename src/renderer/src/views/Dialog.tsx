@@ -1,3 +1,4 @@
+import DOMPurify from "dompurify";
 import update from "immutability-helper";
 import React from "react";
 import {
@@ -612,7 +613,9 @@ export const Dialog: React.FC<React.PropsWithChildren<unknown>> = () => {
             <div
               className="dialog-content-html"
               // eslint-disable-next-line @eslint-react/dom/no-dangerously-set-innerhtml
-              dangerouslySetInnerHTML={{ __html: content.htmlText }}
+              dangerouslySetInnerHTML={{
+                __html: DOMPurify.sanitize(content.htmlText, { USE_PROFILES: { html: true } }),
+              }}
               key="dialog-content-html-text"
             />
           ),

@@ -8,7 +8,7 @@ Simple executable that checks the installed .NET version of the host system.
 
 Example:
 
-`dotnetprobe 9` will check if the user has installed .NET 9 or higher.
+`dotnetprobe 10` will check if the user has installed .NET 10 or higher.
 
 ## Buildling
 

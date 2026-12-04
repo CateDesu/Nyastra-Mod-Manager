@@ -6,7 +6,7 @@ and Proton tools remain supported where their individual extensions work.
 ## Build
 
 Install the prerequisites in [source setup](../install-instructions/README.md),
-including patchelf, a .NET 9 SDK, xdg-utils, desktop-file-utils, util-linux and
+including patchelf, a .NET 10 SDK, xdg-utils, desktop-file-utils, util-linux and
 psmisc. Use the pinned pnpm and Node versions from package.json.
 
 From the repository root:

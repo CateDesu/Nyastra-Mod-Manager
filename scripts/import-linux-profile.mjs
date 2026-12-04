@@ -169,7 +169,7 @@ export function importLinuxProfile(sourceDirectory, configHome) {
   checkFluffyRecovery(configRoot);
   const source = path.resolve(sourceDirectory);
   const destination = path.join(configHome, "NyastraModManager");
-  if (existsSync(destination))
+  if (entryExists(destination))
     throw new Error("The Nyastra profile already exists. Import requires a fresh profile.");
   const database = path.join(source, "state.v2");
   const lock = path.join(database, "LOCK");
@@ -320,8 +320,25 @@ export function importLinuxProfile(sourceDirectory, configHome) {
     );
     checkClosed();
     const identity = entryIdentity(staging);
-    renameSync(staging, destination);
-    publishedProfile = identity;
+    const publish = spawnSync(
+      "mv",
+      ["--no-clobber", "--no-target-directory", "--", staging, destination],
+      {
+        encoding: "utf8",
+        timeout: 15000,
+      },
+    );
+    if (entryExists(staging) && entryExists(destination)) {
+      throw new Error("The Nyastra profile already exists. Import requires a fresh profile.");
+    }
+    if (entryExists(destination) && matchesIdentity(destination, identity)) {
+      publishedProfile = identity;
+    }
+    if (publish.error || publish.status !== 0 || !publishedProfile) {
+      throw new Error(
+        `Could not publish the imported profile: ${publish.error?.message || publish.stderr?.trim() || destination}`,
+      );
+    }
     if (!entryExists(fluffy) && existsSync(oldFluffy)) {
       if (lstatSync(oldFluffy).isSymbolicLink())
         throw new Error("Fluffy configuration must be a regular file");

@@ -9,9 +9,14 @@ type HeaderListener = (
   details: Headers & { url: string },
   callback: (reply: Headers) => void,
 ) => void;
-const { intercept } = vi.hoisted(() => ({
+type PopupHandler = (details: { url: string; disposition: string }) => { action: string };
+const { intercept, openUrl, windowContents, registerPopup } = vi.hoisted(() => ({
   intercept: vi.fn<(filter: { urls: string[] }, listener: HeaderListener) => void>(),
+  openUrl: vi.fn<(url: URL) => void>(),
+  windowContents: { current: undefined as EventEmitter | undefined },
+  registerPopup: vi.fn<(handler: PopupHandler) => void>(),
 }));
+const currentPage = "file:///app/index.html";
 vi.mock("electron", () => ({
   app: {},
   ipcMain: { on: vi.fn() },
@@ -19,9 +24,13 @@ vi.mock("electron", () => ({
   BrowserWindow: class extends EventEmitter {
     webContents = Object.assign(new EventEmitter(), {
       session: { webRequest: { onBeforeSendHeaders: intercept }, on: vi.fn() },
-      setWindowOpenHandler: vi.fn(),
+      getURL: () => currentPage,
+      setWindowOpenHandler: registerPopup,
     });
-    loadURL = () => Promise.resolve();
+    loadURL = () => {
+      windowContents.current = this.webContents;
+      return Promise.resolve();
+    };
   },
 }));
 vi.mock("./logging", () => ({ log: vi.fn() }));
@@ -32,7 +41,7 @@ vi.mock("./errorHandling", () => ({
 }));
 vi.mock("./errorReporting", () => ({ reportCrash: vi.fn() }));
 vi.mock("./getVortexPath", () => ({ getVortexPath: () => "/tmp/nyastra-window-test" }));
-vi.mock("./open", () => ({ openUrl: vi.fn() }));
+vi.mock("./open", () => ({ openUrl }));
 vi.mock("./telemetry/state", () => ({ isTelemetryEnabled: () => false }));
 
 describe("main window request headers", () => {
@@ -60,5 +69,55 @@ describe("main window request headers", () => {
     listener(video, callback);
     expect(video.requestHeaders["User-Agent"]).toBe("original");
     expect(callback.mock.calls[0]![0].requestHeaders.Referer).toBe("https://vortex.nexusmods.com");
+  });
+});
+
+describe("main window navigation", () => {
+  it("hands off only web links and preserves reloads of the program's current page", () => {
+    registerPopup.mockClear();
+    openUrl.mockClear();
+    void new MainWindow(false).create();
+
+    const [handlePopup] = registerPopup.mock.calls[0]!;
+    expect(handlePopup({ url: "https://example.com/news", disposition: "foreground-tab" })).toEqual(
+      {
+        action: "deny",
+      },
+    );
+    expect(handlePopup({ url: "about:blank", disposition: "foreground-tab" })).toEqual({
+      action: "deny",
+    });
+    expect(
+      handlePopup({ url: "https://example.com/hidden", disposition: "background-tab" }),
+    ).toEqual({
+      action: "deny",
+    });
+
+    const reload = { url: currentPage, preventDefault: vi.fn() };
+    windowContents.current!.emit("will-navigate", reload);
+    expect(reload.preventDefault).not.toHaveBeenCalled();
+    for (const url of ["http://example.com/news", "file:///tmp/sample.txt", "https://"]) {
+      const event = { url, preventDefault: vi.fn() };
+      windowContents.current!.emit("will-navigate", event);
+      expect(event.preventDefault).toHaveBeenCalledOnce();
+    }
+
+    expect(openUrl.mock.calls.map(([url]) => url.href)).toEqual([
+      "https://example.com/news",
+      "http://example.com/news",
+    ]);
+  });
+});
+
+it("enforces the sandbox and strips preload scripts from attached webviews", () => {
+  void new MainWindow(false).create();
+  const preferences = { preload: "/tmp/test.cjs", nodeIntegration: true, webSecurity: false };
+  windowContents.current!.emit("will-attach-webview", {}, preferences);
+  expect(preferences).toMatchObject({
+    preload: undefined,
+    nodeIntegration: false,
+    webSecurity: true,
+    contextIsolation: true,
+    sandbox: true,
   });
 });

@@ -114,7 +114,7 @@ if (!asar.statFile(asarPath, archiveTool).unpacked) {
 const archiveVersion = execFileSync(path.join(`${asarPath}.unpacked`, archiveTool), [], {
   encoding: "utf8",
 });
-if (!/7-Zip \(z\) 26\.05/.test(archiveVersion)) {
-  throw new Error("the packaged archive executable must be 7-Zip 26.05");
+if (!/7-Zip \(z\) 26\.06/.test(archiveVersion)) {
+  throw new Error("the packaged archive executable must be 7-Zip 26.06");
 }
-console.log("verified packaged 7-Zip 26.05 executable");
+console.log("verified packaged 7-Zip 26.06 executable");

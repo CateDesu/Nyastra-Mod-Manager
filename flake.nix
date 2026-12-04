@@ -40,7 +40,7 @@
             llvmPackages.libcxx
 
             # Dotnet
-            dotnetCorePackages.sdk_9_0
+            dotnetCorePackages.sdk_10_0
 
             # Electron (wrapped with GTK dependencies)
             electron_42-bin
@@ -80,7 +80,7 @@
             PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
 
             # Make the dotnet runtime available
-            DOTNET_ROOT = "${pkgs.dotnetCorePackages.runtime_9_0}/share/dotnet";
+            DOTNET_ROOT = "${pkgs.dotnetCorePackages.runtime_10_0}/share/dotnet";
           };
 
           # Set up GTK environment (mimics wrapGAppsHook3)

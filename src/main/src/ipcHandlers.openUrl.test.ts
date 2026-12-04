@@ -58,3 +58,19 @@ test("opening a valid source website reaches the desktop shell", () => {
     "https://www.nexusmods.com/skyrimspecialedition/mods/1",
   );
 });
+
+test.each(["file:///tmp/example.txt", "steam://launch/42/", "mailto:test@example.com", null])(
+  "rejects %s on the web link channel",
+  (url) => {
+    mocks.listeners.get("shell:openUrl")!(undefined, url);
+    expect(mocks.openExternal).not.toHaveBeenCalled();
+  },
+);
+
+test("lets the Steam launch channel open a game", () => {
+  const launch = mocks.listeners.get("shell:openSteamLaunchUrl")!;
+  launch(undefined, "steam://launch/42/-example");
+  launch(undefined, "https://example.com/launch/42/");
+  launch(undefined, "steam://open/settings");
+  expect(mocks.openExternal.mock.calls).toEqual([["steam://launch/42/-example"]]);
+});

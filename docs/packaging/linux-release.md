@@ -1,25 +1,23 @@
 # Nyastra's Mod Manager Linux testing preview
 
-Version v1.03. This is an independent Linux-only Vortex fork.
+Version v1.04. This is an independent Linux-only Vortex fork.
 
-This preview improves game setup, mod deployment, Nexus downloads and Linux
-profile recovery. Installer recovery preserves the saved runtime if another
-directory appears at the destination. The translation update preserves legacy
-plurals in bundled translations and extension packs.
+This preview updates Electron, 7-Zip and build dependencies. It limits how
+website links are opened and sanitizes HTML shown in program dialogs.
 
-The preview bundles 7-Zip 26.05 and Electron 44.9.3. The AppImage launcher keeps
-the current directory out of its default library search path. The bundled
-Electron runtime still awaits the Node 24.22.1 security fixes.
+The preview bundles 7-Zip 26.06 and Electron 44.11.6 with Node.js 24.22.3.
+The AppImage launcher keeps the current directory out of its default library
+search path.
 
 Source for these binaries:
-https://github.com/CateDesu/Nyastra-Mod-Manager/tree/v2.9.3
+https://github.com/CateDesu/Nyastra-Mod-Manager/tree/v2.9.4
 
 Download the ZIP, extract it and run `./install.sh`. The user installer copies the
 runtime to `~/.local/share/nyastra-mod-manager/app` and registers the menu entry
 and Nexus Mods `nxm:` download links. No separate Node installation is needed.
 AppImage and Debian packages are also provided as testing artifacts.
 
-Both ZIP downloads contain the same v1.03 program. The ZIP named `2.9.3` keeps
+Both ZIP downloads contain the same v1.04 program. The ZIP named `2.9.4` keeps
 update checks working in earlier `linux.3` installations. Earlier `linux.2`
 installations need to install this release to receive update notifications.
 

@@ -1,6 +1,8 @@
 import * as bbcode from "bbcode-to-react";
+import DOMPurify from "dompurify";
 import type * as React from "react";
 
+import { decodeHTML } from "../../util/util";
 import BrTag from "./BrTag";
 import FontTag from "./FontTag";
 import HeadingTag from "./HeadingTag";
@@ -27,10 +29,7 @@ export interface IBBCodeContext {
    */
   callbacks?: { [name: string]: (...args: unknown[]) => void };
   /**
-   * if enabled, [link] or [url] tags may link to local files, which then get opened
-   * with opn.
-   * This should only be set for bbcode hard coded into Vortex, not bbcode taken from a
-   * website or anything for security reasons
+   * Allows local file links in trusted program text.
    */
   allowLocal?: boolean;
 }
@@ -71,18 +70,8 @@ stripParser.registerTag("br", BrTag);
   "style",
 ].forEach((tag) => stripParser.registerTag(tag, IdentityTag));
 
-let convertDiv: HTMLDivElement;
-
-function transformSymbol(fullMatch, symbol: string): string {
-  if (convertDiv === undefined) {
-    convertDiv = document.createElement("div");
-  }
-  convertDiv.innerHTML = symbol;
-  return convertDiv.innerText;
-}
-
 export function preProcess(input: string): string {
-  return input.replace(/<br *\/?>/g, "[br][/br]").replace(/(&[^;]+;)/g, transformSymbol);
+  return decodeHTML(input.replace(/<br *\/?>/g, "[br][/br]"));
 }
 
 function renderBBCode(input: string, context?: unknown): React.ReactChild[] {
@@ -103,20 +92,17 @@ export function stripBBCode(input: string): string {
   }
 
   return stripParser
-    .toReact(input.replace(/<br *\/?>/g, "[br][/br]").replace(/(&[^;]+;)/g, transformSymbol))
+    .toReact(preProcess(input))
     .filter((line) => typeof line === "string")
     .join("");
 }
 
 export function bbcodeToHTML(input: string): string {
   const res: string | string[] = fullParser.toHTML(preProcess(input));
-  // according to the typings toHTML should return an array of strings but
-  // in practice I found it to return just a string
-  if (Array.isArray(res)) {
-    return res.join();
-  } else {
-    return res;
-  }
+  return DOMPurify.sanitize(Array.isArray(res) ? res.join("") : res, {
+    USE_PROFILES: { html: true },
+    ADD_ATTR: ["target"],
+  });
 }
 
 export default renderBBCode;

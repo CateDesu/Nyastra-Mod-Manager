@@ -271,6 +271,7 @@ export interface RendererChannels extends RendererCallbackChannels {
   "shell:openUrl": (url: string) => void;
 
   /** Opens the file using the default application for the file extension */
+  "shell:openSteamLaunchUrl": (url: string) => void;
   "shell:openFile": (filePath: string) => void;
 
   /** Opens the OS file manager with the file selected */

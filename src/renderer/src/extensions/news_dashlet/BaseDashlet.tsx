@@ -1,3 +1,4 @@
+import { parseWebUrl } from "@vortex/shared";
 import React from "react";
 import { Alert, ListGroup, ListGroupItem } from "react-bootstrap";
 
@@ -6,7 +7,6 @@ import EmptyPlaceholder from "../../controls/EmptyPlaceholder";
 import Icon from "../../controls/Icon";
 import { IconButton } from "../../controls/TooltipControls";
 import type { TFunction } from "../../util/i18n";
-import opn from "../../util/opn";
 import { MainContext } from "../../views/MainWindow";
 import type { IExtra, IListItem } from "./types";
 
@@ -55,16 +55,19 @@ function NewsItem(props: INewsItemProps) {
   const { t, item, title } = props;
 
   const { category, extra, imageUrl, link, name, summary } = item;
+  const href = parseWebUrl(link)?.href;
 
   const context = React.useContext(MainContext);
 
   const openMore = React.useCallback(
     (evt: React.MouseEvent<any>) => {
-      context.api.events.emit("analytics-track-click-event", "Dashboard", `View ${title}`);
       evt.preventDefault();
-      opn(link).catch((err) => undefined);
+      if (href) {
+        context.api.events.emit("analytics-track-click-event", "Dashboard", `View ${title}`);
+        window.api.shell.openUrl(href);
+      }
     },
-    [link, title],
+    [context, href, title],
   );
 
   return (
@@ -77,9 +80,13 @@ function NewsItem(props: INewsItemProps) {
         }}
       />
       <h4>
-        <a href={link} onClick={openMore}>
-          {name}
-        </a>
+        {href ? (
+          <a href={href} onClick={openMore}>
+            {name}
+          </a>
+        ) : (
+          name
+        )}
       </h4>
       <p className="rss-summary">{summary}</p>
       {extra !== undefined ? (

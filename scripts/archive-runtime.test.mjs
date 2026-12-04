@@ -25,7 +25,7 @@ test("extensions and node-7z use the same patched archive tool", async () => {
     assert.equal(extensionRequire("7z-bin"), sevenzip);
   }
   const { stdout } = await run(sevenzip, []);
-  assert.match(stdout, /7-Zip \(z\) 26\.05/);
+  assert.match(stdout, /7-Zip \(z\) 26\.06/);
 });
 
 test("node-7z extracts XZ, ZIP and 7z archives with the bundled executable", async (t) => {

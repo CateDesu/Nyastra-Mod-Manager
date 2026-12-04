@@ -1,6 +1,7 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { parseWebUrl } from "@vortex/shared";
 import { shell } from "electron";
 
 import { log } from "./logging";
@@ -13,12 +14,15 @@ export function openUrl(url: URL): void {
 }
 
 export function openUrlString(raw: string): void {
-  const url = URL.parse(raw);
-  if (url === null) {
-    log("warn", "not opening an invalid URL", { url: raw });
-    return;
+  const url = parseWebUrl(raw);
+  if (url) openUrl(url);
+}
+
+export function openSteamLaunchUrl(raw: string): void {
+  const url = typeof raw === "string" ? URL.parse(raw) : null;
+  if (url?.protocol === "steam:" && url.host === "launch" && /^\/\d+\//.test(url.pathname)) {
+    openUrl(url);
   }
-  openUrl(url);
 }
 
 /**

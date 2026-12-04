@@ -17,3 +17,4 @@ export type {
 export { parseError } from "./errors/parser";
 
 export { isPromiseLike } from "./guard";
+export { parseWebUrl } from "./webUrl";

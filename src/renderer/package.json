@@ -153,6 +153,7 @@
     "encoding-down": "catalog:",
     "exe-version": "workspace:*",
     "feedparser": "catalog:",
+    "html-entities": "catalog:",
     "fs-extra": "catalog:",
     "fuzzball": "catalog:",
     "glob": "catalog:",

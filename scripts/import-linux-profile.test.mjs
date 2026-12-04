@@ -79,6 +79,27 @@ await test("copies profile metadata without moving mods or carrying startup redi
   }
 });
 
+await test("preserves a profile directory created just before publication", () => {
+  const f = fixture();
+  const destination = path.join(f.config, "NyastraModManager");
+  const originalWrite = fs.writeFileSync;
+  try {
+    fs.writeFileSync = (filename, ...args) => {
+      const result = originalWrite(filename, ...args);
+      if (path.basename(filename) === "nyastra-import.json") mkdirSync(destination);
+      return result;
+    };
+    syncBuiltinESMExports();
+    assert.throws(() => importLinuxProfile(f.source, f.config), /profile already exists/);
+    assert.deepEqual(readdirSync(destination), []);
+    assert.deepEqual(readdirSync(f.config).sort(), ["NyastraModManager", "Vortex"]);
+  } finally {
+    fs.writeFileSync = originalWrite;
+    syncBuiltinESMExports();
+    f.clean();
+  }
+});
+
 await test("rollback leaves a replacement profile in place", () => {
   const f = fixture();
   try {

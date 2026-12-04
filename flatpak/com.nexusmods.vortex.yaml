@@ -10,11 +10,11 @@ command: run.sh
 
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.node24
-  - org.freedesktop.Sdk.Extension.dotnet9
+  - org.freedesktop.Sdk.Extension.dotnet10
 
 build-options:
-  prepend-path: /usr/lib/sdk/node24/bin:/usr/lib/sdk/dotnet9/bin
-  append-ld-library-path: /usr/lib/sdk/dotnet9/lib
+  prepend-path: /usr/lib/sdk/node24/bin:/usr/lib/sdk/dotnet10/bin
+  append-ld-library-path: /usr/lib/sdk/dotnet10/lib
   env:
     # Electron install behavior (global): prevent Electron downloads because BaseApp provides it.
     # Ref: https://github.com/electron/electron/blob/main/docs/api/environment-variables.md
@@ -35,7 +35,7 @@ build-options:
     # Dotnet SDK settings for build-time tools (runtime DOTNET_ROOT is set via finish-args).
     DOTNET_CLI_TELEMETRY_OPTOUT: "1"
     DOTNET_NOLOGO: "1"
-    DOTNET_ROOT: /usr/lib/sdk/dotnet9/lib
+    DOTNET_ROOT: /usr/lib/sdk/dotnet10/lib
     DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
 
     # Build stability: avoid parallel extension builds.
@@ -75,7 +75,7 @@ modules:
     buildsystem: simple
     build-commands:
       # Install the .NET runtime into /app/lib/dotnet for framework-dependent tools.
-      - /usr/lib/sdk/dotnet9/bin/install.sh
+      - /usr/lib/sdk/dotnet10/bin/install.sh
 
   - name: vortex
     buildsystem: simple
