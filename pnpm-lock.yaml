@@ -774,7 +774,7 @@ overrides:
   tinypool@>=2 <2.1.2: 2.1.2
   zod@>=4 <4.6.6: 4.6.6
   minimatch@<11.0.10: 11.0.10
-  glob@>=9 <14.0.7: 14.0.7
+  glob@<14.0.7: 14.0.7
   ws@>=8 <8.23.1: 8.23.1
   '@types/react': '18'
   '@types/react-dom': '18'
@@ -787,7 +787,7 @@ overrides:
 patchedDependencies:
   '@nexusmods/fomod-installer-native@0.13.4': beaeb653029a6d0dda9c937d9fa644bba6073248c25e450ac193392f19ce83b6
   '@nexusmods/nexus-api@1.7.3': 1d7ff46b6d2f6255cb0306248032905de8d09c24c1c445741947057a28695bf9
-  glob@7.2.3: a3adbd52146b551c396de60757d254b6a90c1f4dec601cb652096ca65ca0a617
+  glob@14.0.7: 828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8
   minimatch@11.0.10: fac60bf90bf4a348c257ea66af167cd49338588d0d0918e9894a0fa05ccd4ccc
   node-gyp@12.3.0: 56a28571485efffb98c3db6edaa5e8f30fddb517cc106c5d29dc16135b0a2311
   nx@23.2.1: 5094bed2c6c234dc736c6ebc1c112a9e35a193b8a609dcbc071677ee70f1aa0d
@@ -863,7 +863,7 @@ importers:
         version: 9.1.0(typescript@6.0.3)(webpack@5.108.4)
       glob:
         specifier: 'catalog:'
-        version: 14.0.7
+        version: 14.0.7(patch_hash=828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8)
       globals:
         specifier: 'catalog:'
         version: 17.7.0
@@ -3751,7 +3751,7 @@ importers:
         version: 1.4.0
       glob:
         specifier: 'catalog:'
-        version: 14.0.7
+        version: 14.0.7(patch_hash=828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8)
       got:
         specifier: 'catalog:'
         version: 15.0.5
@@ -4422,7 +4422,7 @@ importers:
         version: 1.4.0
       glob:
         specifier: 'catalog:'
-        version: 14.0.7
+        version: 14.0.7(patch_hash=828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8)
       graphlib:
         specifier: 'catalog:'
         version: 2.1.8
@@ -9184,9 +9184,6 @@ packages:
   fs-monkey@1.1.0:
     resolution: {integrity: sha512-QMUezzXWII9EV5aTFXW1UBVUO77wYPpjqIF8/AviUCThNeSYZykpoTixUeaNNBwmCev0AMDWMAni+f8Hxb1IFw==}
 
-  fs.realpath@1.0.0:
-    resolution: {integrity: sha512-OO0pH2lK6a0hZnAdau5ItzHPI6pUlvI7jMVnxUQRtw4owF2wk8lOSabtGDCTP4Ggrg2MbGnWO9X8K1t4+fGMDw==}
-
   fsevents@2.3.2:
     resolution: {integrity: sha512-xiqMQR4xAeHTuB9uWm+fFRcIOgKBMiOBP+eXiyT7jsgVCq1bkVygt00oASowB7EdtpOHaaPgKt812P9ab+DDKA==}
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
@@ -9251,10 +9248,6 @@ packages:
   glob@14.0.7:
     resolution: {integrity: sha512-ob8P0VbyEjcLG2ycNYmzYhZj65kkcN5b7tt5moGhTq3rkXtuU8MB+i0GIzPtLnSHVF2DkK4M+nQRojDvsOGVJw==}
     engines: {node: 18 || 20 || >=22}
-
-  glob@7.2.3:
-    resolution: {integrity: sha512-nFR0zLpU2YCaRxwoCJvL6UvCH2JFyFVIvwTLsIf21AuHlMskA1hhTdk+LlYJtOlYt9v6dvszD2BGRqBL+iQK9Q==}
-    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   globals@17.7.0:
     resolution: {integrity: sha512-Czmyns5dUsq4seFBR/Kdydhmo8y9kC79hiSkPn0YcGtNnYWnrgt0vjrSjx9tspoDGWm2CMarffRuLjM4xUz8xg==}
@@ -9452,10 +9445,6 @@ packages:
   index-to-position@1.2.0:
     resolution: {integrity: sha512-Yg7+ztRkqslMAS2iFaU+Oa4KTSidr63OsFGlOrJoW981kIYO3CGCS3wA95P1mUi/IVSJkn0D479KTJpVpvFNuw==}
     engines: {node: '>=18'}
-
-  inflight@1.0.6:
-    resolution: {integrity: sha512-k92I/b08q4wvFscXCLvqfsHCrjrF7yiXsQuIVvVE7N82W3+aqpzuUdBbfhWcy/FZR3/4IgflMgKLOsvPDrGCJA==}
-    deprecated: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
 
   inherits@2.0.4:
     resolution: {integrity: sha512-k/vGaX4/Yla3WzyMCvTQOXYeIHvqOKtnqBduzTHpzpQZzAskKMhZ2K+EnBiSM9zGSoIFeMpXKxa4dYeZIQqewQ==}
@@ -10664,10 +10653,6 @@ packages:
   path-exists@4.0.0:
     resolution: {integrity: sha512-ak9Qy5Q7jYb2Wwcey5Fpvg2KoAc/ZIhLSLOSBmRmygPsGwkVVt0fZa0qrtMz+m6tJTAHfZQ8FnmB4MG4LWy7/w==}
     engines: {node: '>=8'}
-
-  path-is-absolute@1.0.1:
-    resolution: {integrity: sha512-AVbw3UJ2e9bq64vSaS9Am0fje1Pa8pbGqTTsmXfaIiMpnr5DlDhfJOuLj9Sf95ZPVDAUerDfEk88MPmPe7UCQg==}
-    engines: {node: '>=0.10.0'}
 
   path-key@3.1.1:
     resolution: {integrity: sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q==}
@@ -13339,7 +13324,7 @@ snapshots:
   '@electron/asar@3.4.1':
     dependencies:
       commander: 5.1.0
-      glob: 7.2.3(patch_hash=a3adbd52146b551c396de60757d254b6a90c1f4dec601cb652096ca65ca0a617)
+      glob: 14.0.7(patch_hash=828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8)
       minimatch: 11.0.10(patch_hash=fac60bf90bf4a348c257ea66af167cd49338588d0d0918e9894a0fa05ccd4ccc)
 
   '@electron/get@5.0.0(supports-color@10.2.2)':
@@ -14866,7 +14851,7 @@ snapshots:
 
   '@types/glob@9.0.0':
     dependencies:
-      glob: 14.0.7
+      glob: 14.0.7(patch_hash=828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8)
 
   '@types/graphlib@2.1.12': {}
 
@@ -15574,7 +15559,7 @@ snapshots:
 
   archiver-utils@2.1.0:
     dependencies:
-      glob: 7.2.3(patch_hash=a3adbd52146b551c396de60757d254b6a90c1f4dec601cb652096ca65ca0a617)
+      glob: 14.0.7(patch_hash=828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8)
       graceful-fs: 4.2.11
       lazystream: 1.0.1
       lodash.defaults: 4.2.0
@@ -15587,7 +15572,7 @@ snapshots:
 
   archiver-utils@3.0.4:
     dependencies:
-      glob: 7.2.3(patch_hash=a3adbd52146b551c396de60757d254b6a90c1f4dec601cb652096ca65ca0a617)
+      glob: 14.0.7(patch_hash=828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8)
       graceful-fs: 4.2.11
       lazystream: 1.0.1
       lodash.defaults: 4.2.0
@@ -16036,7 +16021,7 @@ snapshots:
 
   config-file-ts@0.2.6:
     dependencies:
-      glob: 14.0.7
+      glob: 14.0.7(patch_hash=828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8)
       typescript: 5.9.3
 
   console-control-strings@1.1.0: {}
@@ -16057,7 +16042,7 @@ snapshots:
 
   copyfiles@2.4.1:
     dependencies:
-      glob: 7.2.3(patch_hash=a3adbd52146b551c396de60757d254b6a90c1f4dec601cb652096ca65ca0a617)
+      glob: 14.0.7(patch_hash=828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8)
       minimatch: 11.0.10(patch_hash=fac60bf90bf4a348c257ea66af167cd49338588d0d0918e9894a0fa05ccd4ccc)
       mkdirp: 1.0.4
       noms: 0.0.0
@@ -17042,8 +17027,6 @@ snapshots:
 
   fs-monkey@1.1.0: {}
 
-  fs.realpath@1.0.0: {}
-
   fsevents@2.3.2:
     optional: true
 
@@ -17113,20 +17096,11 @@ snapshots:
     dependencies:
       is-glob: 4.0.3
 
-  glob@14.0.7:
+  glob@14.0.7(patch_hash=828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8):
     dependencies:
       minimatch: 11.0.10(patch_hash=fac60bf90bf4a348c257ea66af167cd49338588d0d0918e9894a0fa05ccd4ccc)
       minipass: 7.1.3
       path-scurry: 3.0.0
-
-  glob@7.2.3(patch_hash=a3adbd52146b551c396de60757d254b6a90c1f4dec601cb652096ca65ca0a617):
-    dependencies:
-      fs.realpath: 1.0.0
-      inflight: 1.0.6
-      inherits: 2.0.4
-      minimatch: 11.0.10(patch_hash=fac60bf90bf4a348c257ea66af167cd49338588d0d0918e9894a0fa05ccd4ccc)
-      once: 1.4.0
-      path-is-absolute: 1.0.1
 
   globals@17.7.0: {}
 
@@ -17328,11 +17302,6 @@ snapshots:
   indent-string@4.0.0: {}
 
   index-to-position@1.2.0: {}
-
-  inflight@1.0.6:
-    dependencies:
-      once: 1.4.0
-      wrappy: 1.0.2
 
   inherits@2.0.4: {}
 
@@ -18473,8 +18442,6 @@ snapshots:
 
   path-exists@4.0.0: {}
 
-  path-is-absolute@1.0.1: {}
-
   path-key@3.1.1: {}
 
   path-parse@1.0.7: {}
@@ -19107,7 +19074,7 @@ snapshots:
 
   rimraf@https://codeload.github.com/TanninOne/rimraf/tar.gz/7b8b70d4e8783cd233fca3283cf1f930af4e39c2:
     dependencies:
-      glob: 7.2.3(patch_hash=a3adbd52146b551c396de60757d254b6a90c1f4dec601cb652096ca65ca0a617)
+      glob: 14.0.7(patch_hash=828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8)
 
   rolldown-plugin-dts@0.26.0(rolldown@1.1.4)(typescript@6.0.3):
     dependencies:
@@ -19649,7 +19616,7 @@ snapshots:
       '@types/json-schema': 7.0.15
       commander: 8.3.0
       fast-json-stable-stringify: 2.1.0
-      glob: 7.2.3(patch_hash=a3adbd52146b551c396de60757d254b6a90c1f4dec601cb652096ca65ca0a617)
+      glob: 14.0.7(patch_hash=828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8)
       json-stable-stringify: 1.3.0
       typescript: 4.3.5
 

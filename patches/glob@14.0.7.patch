@@ -1,0 +1,170 @@
+diff --git a/dist/commonjs/index.js b/dist/commonjs/index.js
+index 151495d170efa2ddefa9d40819abf488999f7037..cf12814b0b24d10b46b876d938fa5fceb4407ead 100644
+--- a/dist/commonjs/index.js
++++ b/dist/commonjs/index.js
+@@ -1,5 +1,6 @@
+ "use strict";
+ Object.defineProperty(exports, "__esModule", { value: true });
++exports.GlobSync = void 0;
+ exports.glob = exports.sync = exports.iterate = exports.iterateSync = exports.stream = exports.streamSync = exports.Ignore = exports.hasMagic = exports.Glob = exports.unescape = exports.escape = void 0;
+ exports.globStreamSync = globStreamSync;
+ exports.globStream = globStream;
+@@ -9,32 +10,92 @@ exports.globIterate = globIterate;
+ const minimatch_1 = require("minimatch");
+ const glob_js_1 = require("./glob.js");
+ const has_magic_js_1 = require("./has-magic.js");
++const util_1 = require("node:util");
+ var minimatch_2 = require("minimatch");
+ Object.defineProperty(exports, "escape", { enumerable: true, get: function () { return minimatch_2.escape; } });
+ Object.defineProperty(exports, "unescape", { enumerable: true, get: function () { return minimatch_2.unescape; } });
+ var glob_js_2 = require("./glob.js");
+-Object.defineProperty(exports, "Glob", { enumerable: true, get: function () { return glob_js_2.Glob; } });
++Object.defineProperty(exports, "Glob", { enumerable: true, get: function () { return GlobCompat; } });
+ var has_magic_js_2 = require("./has-magic.js");
+-Object.defineProperty(exports, "hasMagic", { enumerable: true, get: function () { return has_magic_js_2.hasMagic; } });
++Object.defineProperty(exports, "hasMagic", { enumerable: true, get: function () { return hasMagicCompat; } });
+ var ignore_js_1 = require("./ignore.js");
+ Object.defineProperty(exports, "Ignore", { enumerable: true, get: function () { return ignore_js_1.Ignore; } });
+-function globStreamSync(pattern, options = {}) {
+-    return new glob_js_1.Glob(pattern, options).streamSync();
++function finalizeMatches(pattern, options, matches) {
++    if (options?.nonull && !options?.withFileTypes && matches.length === 0) {
++        if (typeof pattern === "string") {
++            return [pattern];
++        }
++        if (Array.isArray(pattern)) {
++            return pattern.slice();
++        }
++    }
++    if (!options?.nosort && !options?.withFileTypes && matches.length > 1) {
++        matches.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
++    }
++    return matches;
+ }
+-function globStream(pattern, options = {}) {
+-    return new glob_js_1.Glob(pattern, options).stream();
++function hasMagicCompat(pattern, options) {
++    const opts = options?.magicalBraces === undefined
++        ? { ...options, magicalBraces: true }
++        : options;
++    return (0, has_magic_js_1.hasMagic)(pattern, opts);
+ }
+-function globSync(pattern, options = {}) {
+-    return new glob_js_1.Glob(pattern, options).walkSync();
++class GlobCompat extends glob_js_1.Glob {
++    constructor(pattern, options, callback) {
++        if (typeof options === "function") {
++            callback = options;
++            options = undefined;
++        }
++        const opts = options ?? {};
++        super(pattern, opts);
++        if (typeof callback === "function") {
++            this.walk().then((matches) => {
++                const finalMatches = finalizeMatches(pattern, opts, matches);
++                this.found = finalMatches;
++                process.nextTick(callback, null, finalMatches);
++            }, (error) => process.nextTick(callback, error));
++        }
++    }
+ }
+-async function glob_(pattern, options = {}) {
+-    return new glob_js_1.Glob(pattern, options).walk();
++function globStreamSync(pattern, options) {
++    return new glob_js_1.Glob(pattern, options ?? {}).streamSync();
+ }
+-function globIterateSync(pattern, options = {}) {
+-    return new glob_js_1.Glob(pattern, options).iterateSync();
++function globStream(pattern, options) {
++    return new glob_js_1.Glob(pattern, options ?? {}).stream();
+ }
+-function globIterate(pattern, options = {}) {
+-    return new glob_js_1.Glob(pattern, options).iterate();
++function globSync(pattern, options) {
++    const opts = options ?? {};
++    return finalizeMatches(pattern, opts, new glob_js_1.Glob(pattern, opts).walkSync());
++}
++async function glob_(pattern, options) {
++    const opts = options ?? {};
++    return finalizeMatches(pattern, opts, await new glob_js_1.Glob(pattern, opts).walk());
++}
++function globCompat(pattern, options, callback) {
++    if (typeof options === "function") {
++        callback = options;
++        options = undefined;
++    }
++    const promise = glob_(pattern, options);
++    if (typeof callback === "function") {
++        promise.then((matches) => process.nextTick(callback, null, matches), (error) => process.nextTick(callback, error));
++        return undefined;
++    }
++    return promise;
++}
++globCompat[util_1.promisify.custom] = glob_;
++function GlobSync(pattern, options) {
++    if (!(this instanceof GlobSync)) {
++        return new GlobSync(pattern, options);
++    }
++    this.found = globSync(pattern, options);
++}
++exports.GlobSync = GlobSync;
++function globIterateSync(pattern, options) {
++    return new glob_js_1.Glob(pattern, options ?? {}).iterateSync();
++}
++function globIterate(pattern, options) {
++    return new glob_js_1.Glob(pattern, options ?? {}).iterate();
+ }
+ // aliases: glob.sync.stream() glob.stream.sync() glob.sync() etc
+ exports.streamSync = globStreamSync;
+@@ -47,8 +108,8 @@ exports.sync = Object.assign(globSync, {
+     stream: globStreamSync,
+     iterate: globIterateSync,
+ });
+-exports.glob = Object.assign(glob_, {
+-    glob: glob_,
++exports.glob = Object.assign(globCompat, {
++    glob: globCompat,
+     globSync,
+     sync: exports.sync,
+     globStream,
+@@ -59,10 +120,15 @@ exports.glob = Object.assign(glob_, {
+     iterate: exports.iterate,
+     globIterateSync,
+     iterateSync: exports.iterateSync,
+-    Glob: glob_js_1.Glob,
+-    hasMagic: has_magic_js_1.hasMagic,
++    Glob: GlobCompat,
++    GlobSync,
++    Ignore: ignore_js_1.Ignore,
++    hasMagic: hasMagicCompat,
+     escape: minimatch_1.escape,
+     unescape: minimatch_1.unescape,
+ });
+ exports.glob.glob = exports.glob;
++exports.glob.default = exports.glob;
++Object.defineProperty(exports.glob, "__esModule", { value: true });
++module.exports = exports.glob;
+ //# sourceMappingURL=index.js.map
+\ No newline at end of file
+diff --git a/package.json b/package.json
+index da42ce6f0b45e5f131ba4ae2fe2933df51ea0048..4bc59220db9c244dd5fc21522f0ec4e7022d593b 100644
+--- a/package.json
++++ b/package.json
+@@ -24,7 +24,7 @@
+       }
+     }
+   },
+-  "main": "./dist/commonjs/index.min.js",
++  "main": "./dist/commonjs/index.js",
+   "module": "./dist/esm/index.min.js",
+   "types": "./dist/commonjs/index.d.ts",
+   "exports": {
+@@ -46,7 +46,7 @@
+       },
+       "require": {
+         "types": "./dist/commonjs/index.d.ts",
+-        "default": "./dist/commonjs/index.min.js"
++        "default": "./dist/commonjs/index.js"
+       }
+     }
+   },

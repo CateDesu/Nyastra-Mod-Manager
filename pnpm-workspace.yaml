@@ -320,7 +320,7 @@ overrides:
   "tinypool@>=2 <2.1.2": 2.1.2
   "zod@>=4 <4.6.6": 4.6.6
   "minimatch@<11.0.10": 11.0.10
-  "glob@>=9 <14.0.7": 14.0.7
+  "glob@<14.0.7": 14.0.7
   "ws@>=8 <8.23.1": 8.23.1
   "@types/react": "18"
   "@types/react-dom": "18"
@@ -355,8 +355,8 @@ allowBuilds:
 patchedDependencies:
   "@nexusmods/fomod-installer-native@0.13.4": patches/@nexusmods__fomod-installer-native@0.13.4.patch
   "@nexusmods/nexus-api@1.7.3": patches/@nexusmods__nexus-api@1.7.3.patch
-  # Keep callback glob consumers compatible with the current matcher.
-  glob@7.2.3: patches/glob@7.2.3.patch
+  # Preserve callable CommonJS and callback APIs used by older dependencies.
+  glob@14.0.7: patches/glob@14.0.7.patch
   # Preserve callable CommonJS imports used by older dependencies.
   minimatch@11.0.10: patches/minimatch@11.0.10.patch
   # Keep header downloads compatible with tar 8.
