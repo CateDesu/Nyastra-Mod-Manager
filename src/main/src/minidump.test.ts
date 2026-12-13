@@ -8,9 +8,8 @@ import { describe, expect, it } from "vitest";
 
 import { parseMinidump, summarizeMinidumpFile } from "./minidump";
 
-// Real Crashpad dumps written by Electron 43 (process.crash() in each process
-// type) on Linux, with captured process memory and usernames
-// scrubbed for privacy — the metadata streams the parser reads are untouched.
+// Real Linux Crashpad dumps from Electron 43 with memory and usernames scrubbed.
+// Metadata streams remain intact.
 const loadFixture = (name: string): Buffer =>
   gunzipSync(readFileSync(path.join(__dirname, "__fixtures__", name)));
 

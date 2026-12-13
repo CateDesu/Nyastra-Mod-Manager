@@ -10,11 +10,6 @@ import { restackErr } from "./util";
 
 export type Normalize = (input: string) => string;
 
-function genNormalizeSeparator(func: (input: string) => string): (input: string) => string {
-  const sepRE = /\//g;
-  return (input: string) => func(input).replace(sepRE, path.sep);
-}
-
 function genNormalizeUnicode(func: (input: string) => string): (input: string) => string {
   return (input: string) => func(input).normalize();
 }
@@ -42,7 +37,7 @@ function isCaseSensitiveFailed(testPath: string, reason: string): PromiseBB<bool
   }
   const parentPath = path.dirname(testPath);
   if (parentPath === testPath) {
-    // on windows, assume case insensitive, everywhere else: case sensitive
+    // Default to case sensitive at the filesystem root.
     return PromiseBB.resolve(true);
   } else {
     return isCaseSensitive(parentPath);

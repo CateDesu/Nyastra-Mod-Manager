@@ -1,5 +1,4 @@
 import * as https from "https";
-import * as url from "url";
 
 import { PROGRAM_NAME } from "@vortex/shared";
 import PromiseBB from "bluebird";

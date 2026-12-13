@@ -22,9 +22,8 @@ if (process.send) {
   });
 }
 
-import child_process from "node:child_process";
 import { setDefaultResultOrder } from "node:dns";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import os from "os";

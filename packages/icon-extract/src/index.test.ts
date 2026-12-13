@@ -6,9 +6,6 @@ import { describe, it, expect } from "vitest";
 
 import { extractIcon, extractIconToFile } from "./index";
 
-const TEST_DATA_DIR = path.resolve(import.meta.dirname, "../test-data");
-const REFERENCE_DIR = path.join(TEST_DATA_DIR, "reference");
-
 const DOTNET_PROBE = path.resolve(
   import.meta.dirname,
   "../../../packages/pe-resources/test-data/probe.exe",
@@ -20,16 +17,6 @@ const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 function isPng(buf: Buffer): boolean {
   return buf.length >= 8 && buf.subarray(0, 8).equals(PNG_SIG);
 }
-
-function pngDimensions(buf: Buffer): { width: number; height: number } | undefined {
-  if (!isPng(buf) || buf.length < 24) return undefined;
-  return {
-    width: buf.readUInt32BE(16),
-    height: buf.readUInt32BE(20),
-  };
-}
-
-// --- Cross-platform tests ---
 
 describe("extractIcon (cross-platform)", () => {
   it("returns undefined for non-existent file", async () => {
@@ -53,7 +40,7 @@ describe("extractIcon (cross-platform)", () => {
   it("handles PE without icons gracefully", async () => {
     expect(fs.existsSync(DOTNET_PROBE)).toBe(true);
 
-    // dotnetprobe.exe is a console app — may not have icons
+    // probe.exe is a console binary that may lack embedded icons.
     const result = await extractIcon(DOTNET_PROBE);
     // Either returns a valid icon or undefined, but must not throw
     if (result !== undefined) {

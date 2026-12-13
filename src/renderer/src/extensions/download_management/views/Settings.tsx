@@ -305,15 +305,6 @@ class Settings extends ComponentEx<IProps, IComponentState> {
     this.props.onSetCollectionConcurrency(newValue);
   };
 
-  private isPathSensible(input: string): boolean {
-    const sanitizeSep = new RegExp("/", "g");
-    const trimTrailingSep = new RegExp(`\\${path.sep}*$`, "g");
-    {
-      // Currently not imposing any restrictions on non-windows platforms.
-      return true;
-    }
-  }
-
   private validateDownloadPath(input: string): {
     state: ValidationState;
     reason?: string;
@@ -363,13 +354,6 @@ class Settings extends ComponentEx<IProps, IComponentState> {
       return {
         state: "error",
         reason: "Path cannot contain illegal characters or reserved names",
-      };
-    }
-
-    if (!this.isPathSensible(input)) {
-      return {
-        state: "error",
-        reason: "Path cannot be the root of a partition",
       };
     }
 

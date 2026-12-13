@@ -6,7 +6,6 @@ const { actions, fs, util } = require("@nexusmods/vortex-api");
 let _API;
 const GAME_ID = "dawnofman";
 const STEAM_ID = 858810;
-const GOG_ID = 1899257943;
 const UMM_DLL = "UnityModManager.dll";
 const SCENE_FILE_EXT = ".scn.xml";
 const UMM_MOD_INFO = "Info.json";

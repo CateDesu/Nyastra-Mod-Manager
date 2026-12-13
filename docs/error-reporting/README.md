@@ -1,19 +1,22 @@
 # Error Reporting
 
+> [!NOTE]
+> Telemetry and crash uploads are disabled in Nyastra's Mod Manager.
+> This section documents the upstream error reporting architecture retained in code.
+
 ## Documents
 
 - [OVERVIEW.md](OVERVIEW.md) - Non-technical summary of how error reporting works
 - [non-critical-errors.md](non-critical-errors.md) - Recoverable errors: filtering logic, OTel recording
 - [critical-errors.md](critical-errors.md) - Fatal errors: terminate paths, crash reporter subprocess
 - [telemetry-otel.md](telemetry-otel.md) - OTel architecture: ring buffer, IPC forwarding, export
-- [fingerprint-resolution.md](fingerprint-resolution.md) - GitHub workflows that mark error fingerprints as fixed/released in ClickHouse
 
 ## Key Files
 
 - `src/renderer/src/util/message.ts` - `showError()` entry point for non-critical errors
 - `src/renderer/src/util/errorHandling.ts` - `withTrackedActivity`, `recordErrorSpan`, `terminate` (renderer)
 - `src/main/src/errorHandling.ts` - `terminate` / `terminateAsync` for main-process crashes
-- `src/main/src/errorReporting.ts` - `reportCrash()` — short-lived OTel provider for crash spans
+- `src/main/src/errorReporting.ts` - `reportCrash()` for short-lived OTel crash spans
 - `src/main/src/telemetry/RingBufferSpanProcessor.ts` - Circular buffer; auto-exports on ERROR status
 - `src/main/src/telemetry/setup.ts` - `createMainTelemetryProvider`, OTLP exporter config
 - `src/main/src/telemetry/ipcHandler.ts` - Renderer→main span IPC bridge; analytics opt-in watcher

@@ -39,7 +39,7 @@ async function main() {
   mainPkg["productName"] = "Nyastra's Mod Manager";
   mainPkg["main"] = mainPkg.main.replace(/^build\//, "");
 
-  // NOTE(erri120): this is the minimal amount of bullshit required to get the piece of shit software called "electron-builder" to work with PNPM.
+  // Resolve workspace and catalog specifiers for electron-builder.
   const nodeModulesDir = resolve(MAIN_DIR, "node_modules");
   mainPkg.dependencies = await resolveDepVersions(mainPkg.dependencies, nodeModulesDir);
   mainPkg.devDependencies = await resolveDepVersions(mainPkg.devDependencies, nodeModulesDir);

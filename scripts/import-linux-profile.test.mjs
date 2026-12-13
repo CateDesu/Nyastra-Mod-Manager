@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {
+import fs, {
   chmodSync,
   closeSync,
   existsSync,
@@ -13,7 +13,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -737,7 +736,6 @@ test("rollback retains an independent edit through an already open descriptor af
     const privateDirs = readdirSync(path.dirname(target)).filter((x) =>
       x.startsWith(".fluffy-rollback-"),
     );
-    const openBytes = originalRead(fd, "utf8");
     const linked = fs.fstatSync(fd).nlink;
 
     assert.ok(reached);

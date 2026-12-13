@@ -44,11 +44,9 @@ class Steam implements IGameStore {
   #snapshot: IGameStoreSnapshot;
 
   constructor() {
-    {
-      const linuxPath = findLinuxSteamPath();
-      this.#baseFolder = linuxPath;
-      this.#snapshot = { entries: [], isInstalled: linuxPath !== undefined };
-    }
+    const linuxPath = findLinuxSteamPath();
+    this.#baseFolder = linuxPath;
+    this.#snapshot = { entries: [], isInstalled: linuxPath !== undefined };
   }
 
   /**

@@ -1,5 +1,3 @@
-import * as path from "path";
-
 import Bluebird from "bluebird";
 
 import { log } from "@/logging";

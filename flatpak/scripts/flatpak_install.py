@@ -56,7 +56,6 @@ def main() -> None:
 
     paths = resolve_flatpak_paths(DEFAULT_BUILD_DIR, DEFAULT_MANIFEST, DEFAULT_REPO)
 
-    # Check if already installed
     already_installed = is_app_installed(DEFAULT_APP_ID)
     if already_installed and not args.reinstall:
         print(f"{DEFAULT_APP_ID} is already installed.")
@@ -66,9 +65,7 @@ def main() -> None:
             run_command(["flatpak", "run", DEFAULT_APP_ID], cwd=paths.root)
         return
 
-    # Export to local repo
     if args.skip_build:
-        # Export existing build without rebuilding
         print(f"Exporting {DEFAULT_APP_ID} from existing build...")
         if not paths.build_dir.exists():
             print(f"Error: Build directory {paths.build_dir} does not exist.")
@@ -82,7 +79,6 @@ def main() -> None:
             build_dir=paths.build_dir,
         )
     else:
-        # Use flatpak-builder to build and export
         sync_flatpak_build_inputs(paths.root)
 
         print(f"Building and exporting {DEFAULT_APP_ID} to local repo...")
@@ -93,7 +89,6 @@ def main() -> None:
             repo_dir=paths.repo_dir,
         )
 
-        # Update appstream metadata after build
         print("Updating appstream in repo...")
         export_build_to_repo(
             root=paths.root,
@@ -101,15 +96,12 @@ def main() -> None:
             build_dir=paths.build_dir,
         )
 
-    # Update appstream metadata from remotes to pick up changes
     print("Updating AppStream metadata...")
     update_user_appstream()
 
-    # Add repo as remote
     print(f"Adding local repo as remote '{DEFAULT_REMOTE_NAME}'...")
     reset_user_remote(DEFAULT_REMOTE_NAME, paths.repo_dir)
 
-    # Install from local repo
     print(f"Installing {DEFAULT_APP_ID} from local repo...")
     install_user_app_from_remote(
         root=paths.root,
@@ -121,7 +113,6 @@ def main() -> None:
     print(f"\nThe app will now appear in software centers like KDE Discover.")
     print(f"You can also run it with: flatpak run {DEFAULT_APP_ID}")
 
-    # Run if requested
     if args.run:
         print(f"\nRunning {DEFAULT_APP_ID}...")
         run_command(["flatpak", "run", DEFAULT_APP_ID], cwd=paths.root)

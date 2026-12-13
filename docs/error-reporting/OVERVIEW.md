@@ -1,5 +1,9 @@
 # Error Reporting — Overview
 
+> [!NOTE]
+> Telemetry and crash uploads are disabled in Nyastra's Mod Manager.
+> This overview describes the upstream error reporting pipeline retained in code.
+
 ## Two Kinds of Errors
 
 **Non-critical** — Recoverable. Vortex keeps running and shows a toast notification. If the error qualifies, a record is sent silently in the background without user interaction.

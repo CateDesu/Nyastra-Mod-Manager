@@ -1,5 +1,4 @@
-import Nexus from "@nexusmods/nexus-api";
-import { HTTPError } from "@nexusmods/nexus-api";
+import Nexus, { HTTPError } from "@nexusmods/nexus-api";
 import Quota from "@nexusmods/nexus-api/lib/Quota";
 import PromiseBB from "bluebird";
 import { afterEach, beforeAll, expect, vi } from "vitest";

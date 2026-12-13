@@ -146,8 +146,6 @@ export async function resolveProtonPath(
   protonName: string,
   libraryPaths: readonly string[] = [],
 ): Promise<string | undefined> {
-  // 1. Check custom compatibility tools directory (GE-Proton, etc.)
-  // Custom tools use their config name as the folder name directly
   const customToolPath = path.join(steamPath, "compatibilitytools.d", protonName);
   if (await isProtonInstallation(customToolPath)) {
     return customToolPath;

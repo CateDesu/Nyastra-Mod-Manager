@@ -13,13 +13,10 @@ import { deBOM, truthy } from "../../../util/util";
  */
 function chromePath(): PromiseBB<string> {
   const appPath = getVortexPath("appData");
-  let userData: string;
-  {
-    userData =
-      process.platform === "linux"
-        ? path.resolve(appPath, "google-chrome")
-        : path.resolve(appPath, "Google", "Chrome");
-  }
+  const userData =
+    process.platform === "linux"
+      ? path.resolve(appPath, "google-chrome")
+      : path.resolve(appPath, "Google", "Chrome");
   return fs
     .readFileAsync(path.join(userData, "Local State"), { encoding: "utf-8" })
     .then((state) => {

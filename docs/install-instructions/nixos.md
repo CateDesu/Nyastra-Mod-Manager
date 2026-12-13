@@ -43,13 +43,13 @@ From then on, the shell activates automatically when you enter the repo.
 pnpm install
 ```
 
-5. Build the project:
+5. Build the program:
 
 ```bash
 pnpm run build
 ```
 
-6. Start Vortex:
+6. Start Nyastra's Mod Manager:
 
 ```bash
 pnpm run start
@@ -90,5 +90,5 @@ gitkraken .
 [Nix packages search]: https://search.nixos.org/packages
 [nix-direnv]: https://github.com/nix-community/nix-direnv
 [VS Code direnv extension]: https://marketplace.visualstudio.com/items?itemName=mkhl.direnv
-[PR]: https://github.com/Nexus-Mods/Vortex/compare
-[issue]: https://github.com/Nexus-Mods/Vortex/issues/new?assignees=&labels=&projects=&template=bug_report.md&title=
+[PR]: https://github.com/CateDesu/Nyastra-Mod-Manager/compare
+[issue]: https://github.com/CateDesu/Nyastra-Mod-Manager/issues/new?template=bug_report.md

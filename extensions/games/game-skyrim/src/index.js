@@ -1,4 +1,3 @@
-const Promise = require("bluebird");
 const path = require("path");
 const { fs, util } = require("@nexusmods/vortex-api");
 

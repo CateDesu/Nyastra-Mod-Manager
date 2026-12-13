@@ -2,7 +2,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import PromiseBB from "bluebird";
 import Zip from "node-7z";
 import { afterEach, expect, test, vi } from "vitest";
 

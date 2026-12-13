@@ -59,7 +59,6 @@ def main() -> None:
 
     paths = resolve_flatpak_paths(DEFAULT_BUILD_DIR, DEFAULT_MANIFEST, DEFAULT_REPO)
 
-    # Check if app is installed and if build exists
     already_installed = is_app_installed(DEFAULT_APP_ID)
     build_exists = paths.build_dir.exists()
 
@@ -115,7 +114,6 @@ def main() -> None:
             print(f"{DEFAULT_APP_ID} is already installed. Running...")
             print("Use --reinstall to rebuild and reinstall.")
 
-    # Run the installed app
     run_cmd = ["flatpak", "run"]
     if args.log:
         run_cmd.append("--env=VORTEX_ENABLE_LOGGING=1")

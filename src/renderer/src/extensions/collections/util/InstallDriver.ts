@@ -815,7 +815,6 @@ class InstallDriver {
         profileId,
         ownsCompletion,
       );
-      if (!ownsCompletion()) return;
 
       // Terminal install analytics are emitted from the completeInstallationTracking
       // funnel (via close/onStop), sourced from the session SSOT.

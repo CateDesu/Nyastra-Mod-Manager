@@ -16,30 +16,21 @@
 import { mkdir as createDirectory } from "node:fs/promises";
 import * as path from "path";
 
-import {
-  getErrorCode,
-  getErrorMessageOrDefault,
-  getErrorNativeCode,
-  isErrorWithSystemCode,
-  unknownToError,
-} from "@vortex/shared";
+import { getErrorCode, isErrorWithSystemCode } from "@vortex/shared";
 import PromiseBB from "bluebird";
-import { dialog as dialogIn } from "electron";
 import * as fs from "fs-extra";
 import { decode } from "iconv-lite";
 import * as _ from "lodash";
 import { watch as watchNative } from "original-fs";
 import rimraf from "rimraf";
-import { generate as shortid } from "shortid";
 import * as tmp from "tmp";
 
 import { ProcessCanceled, SelfCopyCheckError, UserCanceled } from "./CustomErrors";
-import { createErrorReport, getVisibleWindow } from "./errorHandling";
 import type { TFunction } from "./i18n";
 import { enableDirectoryCasefold } from "./linux/casefold";
 import { log } from "./log";
 import { isWinePrefixPath, resolveWinePath, resolvePathCaseSync } from "./resolvePathCase";
-import { restackErr, truthy } from "./util";
+import { restackErr } from "./util";
 
 const showMessageBox = async (
   options: Electron.MessageBoxOptions,
@@ -749,8 +740,6 @@ function readlinkInt(linkPath: string, stackErr: Error, tries: number): PromiseB
     }
   });
 }
-
-const ELEVATED_TIMEOUT_MS = 30000;
 
 export function ensureDirWritableAsync(
   dirPath: string,

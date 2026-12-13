@@ -5,7 +5,6 @@ const { fs, selectors, util } = require("@nexusmods/vortex-api");
 const GAME_ID = "galacticcivilizations3";
 
 const STEAM_ID = 976210;
-const GOG_ID = 1444400383;
 
 const FACTION_EXT = ".faction";
 

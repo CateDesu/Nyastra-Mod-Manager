@@ -1,15 +1,8 @@
-import * as fs from "fs";
 import * as path from "path";
 
 import { describe, it, expect } from "vitest";
 
-import exeVersion, {
-  getFileVersion,
-  getProductVersion,
-  getFileVersionLocalized,
-  getProductVersionLocalized,
-} from "./index";
-import { readVersionInfo } from "./peVersion";
+import { getFileVersion, getProductVersionLocalized } from "./index";
 
 // a small PE with version info that ships in the repo
 const DIVINE_EXE = path.resolve(

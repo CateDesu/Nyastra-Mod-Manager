@@ -11,7 +11,6 @@ import extractExeIcon from "../../util/exeIcon";
 import * as fs from "../../util/fs";
 import type { IStarterInfo } from "../../util/StarterInfo";
 import StarterInfo from "../../util/StarterInfo";
-import { truthy } from "../../util/util";
 import type { IEditStarterInfo } from "./types";
 
 export const propOf = <T>(name: keyof T) => name;
@@ -56,47 +55,7 @@ export function splitCommandLine(input: string): string[] {
   return res;
 }
 
-function setJumpList(categories: Electron.JumpListCategory[]): Promise<void> {
-  return window.api.app.setJumpList(categories).catch((err) => {
-    console.error(err);
-  });
-}
-
-export function updateJumpList(starters: IStarterInfo[]) {
-  {
-    return;
-  }
-
-  return;
-  // TODO the code below should work, except it doesn't filter out
-  //   hidden tools, but due to a bug in electron the list doesn't
-  //   get shown anyway.
-
-  const userTasks: Electron.JumpListItem[] = starters
-    .filter(
-      (starter) => truthy(starter.exePath) && Object.keys(starter.environment || {}).length === 0,
-    )
-    .map((starter) => {
-      const task: Electron.Task = {
-        arguments: starter.commandLine.join(" "),
-        description: starter.name,
-        iconIndex: 0,
-        iconPath: StarterInfo.getIconPath(starter),
-        program: starter.exePath,
-        title: starter.name,
-        workingDirectory: starter.workingDirectory,
-      };
-      return task;
-    });
-
-  setJumpList([
-    {
-      name: "Tools",
-      type: "custom",
-      items: userTasks,
-    },
-  ]);
-}
+export function updateJumpList(_starters: IStarterInfo[]) {}
 
 export function toEditStarter(input: IStarterInfo): IEditStarterInfo {
   const temp: any = {

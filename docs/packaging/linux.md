@@ -175,9 +175,11 @@ node scripts/smoke-linux.mjs dist/linux-unpacked/nyastra-mod-manager
 node linux/extension-adaptations/verify.mjs --source-plugins /path/to/original/plugins
 ```
 
-CI also runs `node --test scripts/archive-runtime.test.mjs`. Archive checks
-exercise extension and node-7z resolution plus ZIP, 7z and XZ extraction.
-Packaging verifies the bundled 7-Zip executable as well.
+CI also runs
+`node --test scripts/archive-runtime.test.mjs scripts/appimage-launcher.test.mjs scripts/build-merge.test.mjs scripts/smoke-linux.test.mjs scripts/e2e-isolation.test.mjs scripts/quickbms-dependencies.test.mjs`
+and the `tools/stackmap` tests. Archive checks exercise extension and node-7z
+resolution plus ZIP, 7z and XZ extraction. Packaging verifies the bundled 7-Zip
+executable as well.
 
 The retained electron-builder 24 collector preserves nested dependency versions.
 Its AppImage launcher is replaced with `scripts/AppRun.sh` to fix the empty

@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { readFile, writeFile, rm, stat } from "node:fs/promises";
+import { readFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 
 import { getErrorCode, getErrorMessageOrDefault, parseError, unknownToError } from "@vortex/shared";
@@ -8,7 +8,7 @@ import { DataInvalid, ProcessCanceled, UserCanceled } from "@vortex/shared/error
 import type { AppInitMetadata } from "@vortex/shared/ipc";
 import type { IWindow } from "@vortex/shared/state";
 import { currentStatePath } from "@vortex/shared/state";
-import { app, dialog, ipcMain, protocol, shell } from "electron";
+import { app, dialog, ipcMain, protocol } from "electron";
 import contextMenu from "electron-context-menu";
 import * as _ from "lodash";
 import * as semver from "semver";

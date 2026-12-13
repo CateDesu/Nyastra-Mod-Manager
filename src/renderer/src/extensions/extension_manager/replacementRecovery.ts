@@ -141,8 +141,7 @@ export function recoverReplacements(
     .filter((name) => /^\.extension-replacement-.+\.json$/.test(name))) {
     const filename = path.join(root, name);
     try {
-      if (!fs.lstatSync(filename).isFile() || fs.lstatSync(filename).isSymbolicLink())
-        throw new Error("Unsafe extension replacement record");
+      if (!fs.lstatSync(filename).isFile()) throw new Error("Unsafe extension replacement record");
       const record = JSON.parse(fs.readFileSync(filename, "utf8")) as Replacement;
       if (
         record.version !== 1 ||

@@ -91,6 +91,6 @@ After the packages above are installed, continue with [Shared Setup].
 [Debian package tracker]: https://tracker.debian.org/
 [.NET 10 install docs for Debian]: https://learn.microsoft.com/en-gb/dotnet/core/install/linux-debian
 [.NET 10 install docs for Ubuntu]: https://learn.microsoft.com/en-gb/dotnet/core/install/linux-ubuntu-install
-[PR]: https://github.com/Nexus-Mods/Vortex/compare
-[issue]: https://github.com/Nexus-Mods/Vortex/issues/new?assignees=&labels=&projects=&template=bug_report.md&title=
+[PR]: https://github.com/CateDesu/Nyastra-Mod-Manager/compare
+[issue]: https://github.com/CateDesu/Nyastra-Mod-Manager/issues/new?template=bug_report.md
 [Ubuntu .NET backports package repository]: https://launchpad.net/~dotnet/+archive/ubuntu/backports

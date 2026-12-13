@@ -36,13 +36,11 @@ Examples worth reading as reference:
 
 ## Packages
 
-Workspace packages under `packages/` (plus `packages/adaptors/*`, which is its
-own workspace glob):
+Workspace packages under `packages/`:
 
+- `packages/7z-bin/` - Bundled 7-Zip 26.06 binary for the Linux x64 runtime
 - `packages/vortex-api/` - The extension-facing API package published to NPM
-- `packages/adaptor-api/` - Interfaces and builder for game adaptors
-- `packages/adaptors/` - Individual adaptors, one directory each
-  (`cyberpunk2077`, plus `fs-test` and `ping-test` fixtures)
+- `packages/parse-ini/` - Game INI parsing and editing on Linux
 - `packages/nexus-api-v3/` - Typed HTTP client for the Nexus Mods OpenAPI v3 API
 - `packages/file-dependency-resolver/` - File-to-file dependency resolver behind
   the file-level requirements health check
@@ -94,7 +92,7 @@ Generated or vendored, and not worth searching:
 ## Linux program files
 
 - `patches/` holds versioned dependency fixes used by the lockfile.
-- `linux/extension-adaptations/` owns the portable RE4 and Requiem adaptation code.
+- `linux/extension-adaptations/` owns the portable RE4, Requiem and Helldivers 2 adaptation code.
 - `linux/extension-adaptations/local/` keeps ignored local third-party source copies.
 - `scripts/install-linux.mjs` installs the runtime into XDG application data.
 - `scripts/releases/stage-linux-release.mjs` stages ZIP, AppImage and Debian packages and the release text.

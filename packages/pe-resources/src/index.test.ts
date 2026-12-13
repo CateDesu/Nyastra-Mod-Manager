@@ -5,32 +5,19 @@ import * as path from "path";
 
 import { describe, it, expect } from "vitest";
 
-import {
-  findResourceSection,
-  findResourceSectionSync,
-  findResourceType,
-  findFirstDataEntry,
-  collectDataEntries,
-} from "./index";
-
-const RT_ICON = 3;
-const RT_GROUP_ICON = 14;
-const RT_VERSION = 16;
+import { findResourceSection, findResourceSectionSync, findResourceType } from "./index";
 
 const DOTNET_PROBE = path.resolve(
   import.meta.dirname,
   "../../../packages/pe-resources/test-data/probe.exe",
 );
 
-// --- Cross-platform tests (use committed PE fixture) ---
-
 describe("findResourceSection (cross-platform)", () => {
   it("parses PE headers from dotnetprobe.exe", async () => {
     const fh = await fsp.open(DOTNET_PROBE, "r");
     try {
       const section = await findResourceSection(fh);
-      // dotnetprobe.exe is a real PE — it may or may not have resources,
-      // but the parser must not crash
+      // probe.exe is a real PE that may omit resources, so verify the parser does not throw.
       if (section !== undefined) {
         expect(section.buf.length).toBeGreaterThan(0);
         expect(section.sectionVA).toBeGreaterThan(0);
@@ -100,7 +87,7 @@ describe("findResourceType (cross-platform)", () => {
       const section = await findResourceSection(fh);
       if (section !== undefined) {
         const resourceOffset = section.resourceRVA - section.sectionVA;
-        // RT_CURSOR = 1 — extremely unlikely in a .NET probe tool
+        // RT_CURSOR = 1 is unlikely in a .NET probe tool.
         const result = findResourceType(section.buf, resourceOffset, 1);
         expect(result === undefined || typeof result === "number").toBe(true);
       }

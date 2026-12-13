@@ -1,4 +1,4 @@
-const { log, util } = require("@nexusmods/vortex-api");
+const { util } = require("@nexusmods/vortex-api");
 
 const path = require("path");
 

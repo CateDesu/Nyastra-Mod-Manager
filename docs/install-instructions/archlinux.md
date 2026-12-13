@@ -41,6 +41,5 @@ After the packages above are installed, continue with [Shared Setup].
 [Arch package: dotnet-sdk-10.0]: https://archlinux.org/packages/extra/x86_64/dotnet-sdk-10.0/
 [Generic .NET on Linux docs]: https://learn.microsoft.com/en-gb/dotnet/core/install/linux
 [Shared Setup]: ./shared.md
-[PR]: https://github.com/Nexus-Mods/Vortex/compare
-[issue]: https://github.com/Nexus-Mods/Vortex/issues/new?assignees=&labels=&projects=&template=bug_report.md&title=
-[.NET on Linux documentation]: https://learn.microsoft.com/en-gb/dotnet/core/install/linux
+[PR]: https://github.com/CateDesu/Nyastra-Mod-Manager/compare
+[issue]: https://github.com/CateDesu/Nyastra-Mod-Manager/issues/new?template=bug_report.md

@@ -1,6 +1,6 @@
 import * as path from "path";
 
-import { isErrorWithSystemCode, unknownToError } from "@vortex/shared";
+import { unknownToError } from "@vortex/shared";
 import { generate as shortid } from "shortid";
 
 import { log } from "../../logging";
@@ -10,7 +10,6 @@ import type { IState } from "../../types/IState";
 import { getApplication } from "../../util/application";
 import { ProcessCanceled, UserCanceled } from "../../util/CustomErrors";
 import * as fs from "../../util/fs";
-import lazyRequire from "../../util/lazyRequire";
 import { activeGameId, installPathForGame } from "../../util/selectors";
 import { getSafe } from "../../util/storeHelper";
 import { truthy } from "../../util/util";
@@ -138,7 +137,6 @@ async function ensureStagingDirectoryImpl(
     }
   }
 
-  const partitionExists = true;
   let dirExists = false;
 
   try {
@@ -148,7 +146,7 @@ async function ensureStagingDirectoryImpl(
     await fs.statAsync(path.join(instPath, STAGING_DIR_TAG));
   } catch (unknownError) {
     const mods = getSafe(state, ["persistent", "mods", gameId], undefined);
-    if (partitionExists === true && dirExists === false && mods === undefined) {
+    if (dirExists === false && mods === undefined) {
       // If the mods state branch for this game is undefined - this must be the
       //  first time we manage this game - just create the staging path.
       //
@@ -173,10 +171,6 @@ async function ensureStagingDirectoryImpl(
         try {
           await fallbackPurge(api, gameId);
         } catch (purgeErr) {
-          if (!partitionExists) {
-            // Can't purge a non-existing partition!
-            throw new ProcessCanceled("Invalid/Missing partition");
-          }
           const purgeError = unknownToError(purgeErr);
 
           // purge failed but we still want to recreate the staging directory

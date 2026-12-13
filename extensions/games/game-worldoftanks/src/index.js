@@ -2,8 +2,6 @@ const fs = require("fs");
 const { parseString } = require("xml2js");
 const path = require("path");
 
-const { util } = require("@nexusmods/vortex-api");
-
 let version;
 
 function queryModPath(api, gamePath) {

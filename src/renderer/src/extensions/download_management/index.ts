@@ -1028,9 +1028,7 @@ function initiateShutdown() {
 }
 
 function abortShutdown() {
-  {
-    clearTimeout(shutdownTimer);
-  }
+  clearTimeout(shutdownTimer);
 }
 
 /**

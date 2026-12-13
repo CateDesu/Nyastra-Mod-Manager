@@ -1,5 +1,9 @@
 # Analytics
 
+> [!NOTE]
+> Telemetry and Mixpanel analytics uploads are disabled in Nyastra's Mod Manager.
+> This document describes the upstream extension instrumentation architecture retained in code.
+
 How Vortex reports usage to Mixpanel: the properties every event carries, how IDs resolve
 to names, and how to add tracking to an extension. The code is in
 `src/renderer/src/extensions/analytics/`.

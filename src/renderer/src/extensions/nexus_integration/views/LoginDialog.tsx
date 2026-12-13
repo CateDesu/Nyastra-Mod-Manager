@@ -13,7 +13,6 @@ import { ComponentEx, connect, translate } from "../../../controls/ComponentEx";
 import ContextMenu from "../../../controls/ContextMenu";
 import CopyClipboardInput from "../../../controls/CopyClipboardInput";
 import FormFeedback from "../../../controls/FormFeedback";
-import Icon from "../../../controls/Icon";
 import Modal from "../../../controls/Modal";
 import PlaceholderTextArea from "../../../controls/PlaceholderTextArea";
 import Spinner from "../../../controls/Spinner";
@@ -23,8 +22,7 @@ import { log } from "../../../util/log";
 import opn from "../../../util/opn";
 import { setUserAPIKey } from "../actions/account";
 import { setLoginId, setOauthPending } from "../actions/session";
-import { NEXUS_BASE_URL } from "../constants";
-import { OAUTH_URL, OAUTH_CLIENT_ID } from "../constants";
+import { NEXUS_BASE_URL, OAUTH_CLIENT_ID } from "../constants";
 import type { IValidateKeyData } from "../types/IValidateKeyData";
 import { getPageURL } from "../util/sso";
 
@@ -100,8 +98,6 @@ interface ILoginDialogState {
 }
 
 export class LoginDialog extends ComponentEx<IProps, ILoginDialogState> {
-  // private mKeyValidation = /^[a-zA-Z0-9\-]*$/;
-  private mKeyValidation = /^[a-zA-Z0-9\-=]*$/;
   private mModalRef = React.createRef<ModalBody>();
 
   constructor(props: IProps) {
@@ -236,8 +232,6 @@ export class LoginDialog extends ComponentEx<IProps, ILoginDialogState> {
   private renderTroubleshoot() {
     const { apiKeyInput, context, invalidToken } = this.state;
     const { t, oauthPending } = this.props;
-
-    const keyValid = this.mKeyValidation.test(apiKeyInput);
 
     return (
       <div className="login-content">

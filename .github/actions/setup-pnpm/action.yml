@@ -7,9 +7,7 @@ description: >-
 runs:
   using: composite
   steps:
-    # pnpm's standalone binary needs libatomic1, which our custom Linux
-    # runner images (platform-cluster) don't ship. Hosted ubuntu images
-    # already have it; the dpkg guard makes this free there.
+    # Ensure libatomic1 is installed for pnpm's standalone binary.
     - name: Install libatomic
       if: runner.os == 'Linux'
       shell: bash

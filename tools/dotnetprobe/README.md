@@ -10,15 +10,16 @@ Example:
 
 `dotnetprobe 10` will check if the user has installed .NET 10 or higher.
 
-## Buildling
+## Building
+
+Linux-only build:
 
 ```
-dotnet publish -r <runtime-identifier> -o out
+dotnet publish -r linux-x64 -o out
 ```
 
 Output can be found in `out` directory after publishing.
 
-Valid runtime identifiers:
+Valid runtime identifier:
 
-- Windows: `win-x64`
 - Linux: `linux-x64`

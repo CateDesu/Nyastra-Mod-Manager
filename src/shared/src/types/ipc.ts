@@ -114,19 +114,6 @@ export interface UpdaterSnapshot {
   justUpdatedFrom?: string;
 }
 
-/**
- * Reply to `updater:get-status`. The renderer polls rather than being pushed
- * (the same model as downloads and uploads). `seq` counts snapshots recorded
- * so far; passing it back as `since` on the next poll returns every snapshot
- * after it in `changes`, so a state that lasted 300 ms is still delivered.
- * `snapshot` is always the latest.
- */
-export interface UpdaterStatusResponse {
-  seq: number;
-  snapshot: UpdaterSnapshot;
-  changes: UpdaterSnapshot[];
-}
-
 /** Vortex application paths */
 export type VortexPaths = {
   base: string;
@@ -270,8 +257,9 @@ export interface RendererChannels extends RendererCallbackChannels {
   /** Opens the URL using the default application registered for the protocol */
   "shell:openUrl": (url: string) => void;
 
-  /** Opens the file using the default application for the file extension */
   "shell:openSteamLaunchUrl": (url: string) => void;
+
+  /** Opens the file using the default application for the file extension */
   "shell:openFile": (filePath: string) => void;
 
   /** Opens the OS file manager with the file selected */
@@ -282,28 +270,6 @@ export interface RendererChannels extends RendererCallbackChannels {
 
   // Extensions: Initialize all main process extensions
   "extensions:init-all-main": (installType: string) => void;
-
-  // Updater: Set update channel
-  "updater:set-channel": (channel: string, manual: boolean) => void;
-
-  // Updater: Check for updates
-  "updater:check-for-updates": (channel: string, manual: boolean) => void;
-
-  // Updater: Download the available update (installAfterDownload triggers auto-restart when done)
-  "updater:download": (channel: string, installAfterDownload: boolean) => void;
-
-  // Updater: Download the downgrade offered after an explicit switch to
-  // stable. Ignored unless a downgrade offer is outstanding.
-  "updater:download-downgrade": (installAfterDownload: boolean) => void;
-
-  // Updater: Decline the outstanding downgrade offer. Clears the offer;
-  // only another purposeful switch to stable raises it again.
-  "updater:decline-downgrade": () => void;
-  // Updater: stop the running download (the user dismissed its notification)
-  "updater:cancel-download": () => void;
-
-  // Updater: Restart and install update
-  "updater:restart-and-install": () => void;
 
   // Telemetry: Forward a completed span from renderer to main for buffering/export
   "telemetry:forward-span": (span: SerializedSpan) => void;
@@ -407,15 +373,6 @@ export interface InvokeChannels {
   // Persistence: Get all hydration data at startup (called once during init)
   "persist:get-hydration": () => Promise<Partial<PersistedState>>;
 
-  // Updater: the renderer polls this (pull, like downloads and uploads). With
-  // `since`, the reply also lists every snapshot recorded after that sequence
-  // number, so short-lived states are seen and not sampled past.
-  "updater:get-status": (since?: number) => Promise<UpdaterStatusResponse>;
-  // Updater: Release notes covering the update the app just went through
-  // (null when the launch did not follow an update or notes are unavailable).
-  // The renderer passes its persisted channel, the handler can be invoked
-  // before the first check has established one in main.
-  "updater:get-update-changelog": (channel: string) => Promise<string | null>;
   // Dialog channels
   "dialog:showOpen": (options: OpenDialogOptions) => Promise<OpenDialogReturnValue>;
   "dialog:showSave": (options: SaveDialogOptions) => Promise<SaveDialogReturnValue>;

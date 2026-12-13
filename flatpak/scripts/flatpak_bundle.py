@@ -48,7 +48,6 @@ def main() -> None:
         bundle_path = paths.root / bundle_path
 
     if args.skip_build:
-        # Export existing build without rebuilding
         print(f"Exporting from existing build...")
         if not paths.build_dir.exists():
             print(f"Error: Build directory {paths.build_dir} does not exist.")
@@ -63,7 +62,6 @@ def main() -> None:
             update_appstream=False,
         )
     else:
-        # Use flatpak-builder to build and export
         sync_flatpak_build_inputs(paths.root)
 
         print(f"Building and exporting to local repo...")

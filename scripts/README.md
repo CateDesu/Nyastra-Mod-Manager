@@ -31,8 +31,8 @@ Scripts wired into `package.json` can also be called with `pnpm run <name>`.
 
 ## Build and Assets
 
-- `download-duckdb-extensions.ts` -- downloads platform-specific DuckDB
-  extensions listed in `duckdb-extensions.json`. Run via `pnpm run assets`.
+- `src/main/download-duckdb-extensions.ts` -- downloads platform-specific DuckDB
+  extensions listed in `src/main/duckdb-extensions.json`. Run via `pnpm --filter @vortex/main run download-duckdb-extensions`.
 
 - `dependency-report.mjs` -- generates `etc/Dependency Report.md` listing
   production dependencies accessible to extensions via Node.js integration
@@ -49,6 +49,15 @@ Scripts wired into `package.json` can also be called with `pnpm run <name>`.
 
 - `generate-query-types.ts` -- generates TypeScript interfaces from SQL query
   definitions in `src/queries/`. Run via `pnpm run generate:query-types`.
+
+## Linux Packaging and Installer Scripts
+
+- `install-linux.mjs` -- installs the packaged runtime into `$XDG_DATA_HOME/nyastra-mod-manager/app`, registers the desktop entry and `nxm://` handler, and handles runtime rollback/recovery.
+- `import-linux-profile.mjs` -- imports an existing Linux Vortex profile into `$XDG_CONFIG_HOME/NyastraModManager` with symlink checks and Fluffy config recovery.
+- `smoke-linux.mjs` -- runs the packaged Linux startup check against a disposable profile.
+- `verify-appimage.mjs` -- verifies that a packaged AppImage extracts with the safe `AppRun.sh` launcher.
+- `verify-packaged-asar.mjs` -- verifies that dependency versions in `app.asar` match `src/main/dist/node_modules`.
+- `AppRun.sh` -- AppImage launcher template that avoids empty library search path entries.
 
 ---
 

@@ -5,7 +5,6 @@ import * as https from "node:https";
 import type { AddressInfo } from "node:net";
 import * as path from "node:path";
 import * as querystring from "node:querystring";
-import * as url from "node:url";
 
 import { BRAND_NAME, SERVICE_NAME, PROGRAM_NAME, unknownToError } from "@vortex/shared";
 

@@ -1,6 +1,6 @@
-# Vortex Documentation
+# Nyastra's Mod Manager Documentation
 
-Program and coding documentation. To set up and build Vortex, start with
+Program and coding documentation. To set up and build Nyastra's Mod Manager, start with
 [.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md). For code style, see
 [docs/code-style.md](code-style.md).
 
@@ -34,23 +34,18 @@ Program and coding documentation. To set up and build Vortex, start with
 
 ## Building and shipping
 
-- [packaging/](packaging/README.md) - Packaging workflows by platform
-- [packaging/linux.md](packaging/linux.md) - Linux builds, profile import and preview artifacts
-- [packaging/linux.md](packaging/linux.md) - Building and installing the experimental native Linux program
+- [packaging/](packaging/README.md) - Linux packaging and release documentation
+- [packaging/linux.md](packaging/linux.md) - Linux builds, installation, profile import and preview artifacts
 - [Linux extension adaptations](packaging/linux-extensions.md) - Configure Fluffy and reproduce supported extension adaptations
-- [Linux release text](packaging/linux-release.md) - Maintained description for the single ZIP release
+- [Linux release text](packaging/linux-release.md) - Maintained description for the ZIP, AppImage and .deb release
 - [packaging/flatpak.md](packaging/flatpak.md) - Building and installing the Flatpak
 - [flatpak/technical.md](flatpak/technical.md) - Flatpak manifest and runtime details
 - [flatpak/maintenance.md](flatpak/maintenance.md) - Updating the Flatpak package
-- [branching-and-release-strategy.md](branching-and-release-strategy.md) - Master, release branches, what lands where
-- [cherry-pick-workflow.md](cherry-pick-workflow.md) - Automated cherry-picks between branches
-- [publishing-releases.md](publishing-releases.md) - What happens when a release goes out
-- [release-support.md](release-support.md) - Which versions are supported, deprecation windows for `vortex-api` and the backend API, and how extension authors are notified
 - [changelog.md](changelog.md) - Release history
 
 ## Installing from source
 
-- [install-instructions/](install-instructions/README.md) - Per-platform prerequisites, then the shared repository bootstrap:
+- [install-instructions/](install-instructions/README.md) - Linux distribution prerequisites, then the shared repository bootstrap:
   [Arch](install-instructions/archlinux.md) ·
   [Debian](install-instructions/debian-based.md) ·
   [Fedora](install-instructions/fedora.md) ·
@@ -61,7 +56,7 @@ Program and coding documentation. To set up and build Vortex, start with
 ## Research
 
 These describe other products, as prior art. They are not documentation of
-Vortex itself.
+Nyastra's Mod Manager itself.
 
 - [investigation/vscode.md](investigation/vscode.md) - How VS Code's extension system works
 - [investigation/obsidian.md](investigation/obsidian.md) - How Obsidian's plugin system works

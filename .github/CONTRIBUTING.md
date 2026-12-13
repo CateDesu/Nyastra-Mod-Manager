@@ -1,20 +1,7 @@
 # Contributing
 
-Thanks for wanting to work on Vortex. Before you start, there's one thing we
-need to be upfront about.
-
-> [!IMPORTANT]
-> **We can only take small pull requests at the moment.**
->
-> Vortex is going through large foundational changes, and we don't have the
-> review capacity to take on big contributions alongside that work. If you
-> send us a large PR right now, it will most likely sit unreviewed until it
-> no longer applies to the code underneath it, and we'd have to close it.
-> You'd have spent real time on something we couldn't merge, which is why
-> we'd rather tell you here than in a closed PR later.
->
-> This is about our capacity, not about the quality of what you're offering.
-> We are hiring, and it will change.
+Thanks for wanting to work on Nyastra's Mod Manager. Keep pull requests small
+and focused so they are straightforward to review.
 
 ## What counts as small
 
@@ -94,10 +81,10 @@ commit sometimes takes about 30 seconds and prints install output.
 
 ### Hot reload (`pnpm run dev`)
 
-For iterating on renderer (UI) code, `pnpm run dev` starts Vortex with hot
+For iterating on renderer (UI) code, `pnpm run dev` starts Nyastra's Mod Manager with hot
 module replacement instead of the build/start cycle:
 
-- Component (`.tsx`) edits hot-swap in place via react-refresh — React and
+- Component (`.tsx`) edits hot-swap in place via react-refresh, React and
   Redux state are preserved, no reload.
 - Edits that can't be hot-applied (reducers, utils, extension `index.ts` init
   code) automatically trigger a clean window reload.
@@ -129,8 +116,8 @@ repository root. The output lands in `dist/`.
 
 ### When will my changes be added to the stable release?
 
-See [docs/branching-and-release-strategy.md] for more
-information.
+Releases are cut from `main` via **Package Linux preview**. See
+[docs/packaging/linux.md] for more information.
 
 ## Further Reading
 
@@ -145,7 +132,7 @@ information.
 [Debugging]: ../docs/DEBUGGING-GUIDE.md
 [Docker Dev Containers]: ../docker
 [docs/DEBUGGING-GUIDE.md]: ../docs/DEBUGGING-GUIDE.md
-[docs/branching-and-release-strategy.md]: ../docs/branching-and-release-strategy.md
+[docs/packaging/linux.md]: ../docs/packaging/linux.md
 [Fedora setup]: ../docs/install-instructions/fedora.md
 [Flatpak packaging]: ../docs/packaging/flatpak.md
 [GUI client]: https://git-scm.com/tools/guis

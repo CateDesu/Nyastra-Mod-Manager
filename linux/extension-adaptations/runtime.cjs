@@ -4,21 +4,17 @@ const nodeFs = require("node:fs");
 const os = require("node:os");
 const nodePath = require("node:path");
 
-function configPath(util) {
+function configPath() {
     const configHome = process.env.XDG_CONFIG_HOME;
     const root =
         configHome && nodePath.isAbsolute(configHome)
             ? configHome
             : nodePath.join(os.homedir(), ".config");
-    return nodePath.join(
-        root || nodePath.join(os.homedir(), ".config"),
-        "nyastra-mod-manager",
-        "fluffy.json",
-    );
+    return nodePath.join(root, "nyastra-mod-manager", "fluffy.json");
 }
 
 function readConfig(util) {
-    const filename = configPath(util);
+    const filename = configPath();
     try {
         const config = JSON.parse(nodeFs.readFileSync(filename, "utf8"));
         if (!config || typeof config !== "object" || Array.isArray(config))
@@ -101,7 +97,7 @@ function createFluffyIntegration({ fs, util, path }) {
         }
         throw new util.SetupError(
             "Configure a working Fluffy Mod Manager tool on the Dashboard, or set launcher in " +
-                configPath(util) +
+                configPath() +
                 ". An existing Linux, Proton or Wine runner is required.",
         );
     }

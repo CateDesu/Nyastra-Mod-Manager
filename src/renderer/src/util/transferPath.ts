@@ -1,7 +1,7 @@
 import * as nodeFs from "fs";
 import * as path from "path";
 
-import { getErrorCode, isErrorWithSystemCode, unknownToError } from "@vortex/shared";
+import { getErrorCode, unknownToError } from "@vortex/shared";
 import PromiseBB from "bluebird";
 import type { IEntry } from "turbowalk";
 import turbowalk from "turbowalk";
@@ -11,9 +11,7 @@ import { STAGING_DIR_TAG } from "../extensions/mod_management/stagingDirectory";
 import {
   CleanupFailedException,
   InsufficientDiskSpace,
-  NotFound,
   ProcessCanceled,
-  UnsupportedOperatingSystem,
   UserCanceled,
 } from "./CustomErrors";
 import * as fs from "./fs";

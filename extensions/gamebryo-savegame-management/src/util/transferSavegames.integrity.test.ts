@@ -580,7 +580,7 @@ it.each([false, true])(
 );
 
 it("preserves private recovery bytes without overwriting a recreated source after batch failure", async () => {
-  const { source, target, invoke, finish } = await setup();
+  const { source, invoke, finish } = await setup();
   await seed(source, "earlier ");
   fixture.beforeTransfer = async (file, destination) => {
     if (path.basename(file) === files[1]) {

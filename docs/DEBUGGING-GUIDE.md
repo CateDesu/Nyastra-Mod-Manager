@@ -1,6 +1,6 @@
-# Vortex Debugging Guide
+# Nyastra's Mod Manager Debugging Guide
 
-This guide covers various methods for debugging Vortex, from simple console logging to advanced debugging techniques with breakpoints and inspection tools. It assumes you can build Vortex per `.github/CONTRIBUTING.md`.
+This guide covers various methods for debugging Nyastra's Mod Manager, from simple console logging to advanced debugging techniques with breakpoints and inspection tools. It assumes you can build the program per `.github/CONTRIBUTING.md`.
 
 ---
 
@@ -26,27 +26,28 @@ The recommended workflow is VS Code's integrated debugger. Use **Debug Electron*
 ### Recommended: Debug Electron (F5)
 
 ```bash
-# 1. Build the project first
+# 1. Build the program first
 pnpm run build
 
 # 2. Ensure main build output exists
 ls src/main/build/main.cjs
 ```
 
-1. Open VS Code in the Vortex project root
+1. Open VS Code in the Nyastra's Mod Manager repository root
 2. Press **F5** or select **Debug Electron**
-3. Vortex launches with debuggers attached to both main and renderer processes
+3. Nyastra's Mod Manager launches with debuggers attached to both main and renderer processes
 
 ### Hot Reload (`pnpm run dev`)
 
 When iterating on renderer/UI code, `pnpm run dev` avoids the rebuild/restart
-cycle entirely: it starts webpack and tailwind in watch mode and launches
-Electron with hot module replacement (see `.github/CONTRIBUTING.md` → "Hot reload").
+cycle entirely: it starts webpack (`src/renderer/webpack.config.cjs`) and
+tailwind in watch mode and launches Electron with hot module replacement (see
+`.github/CONTRIBUTING.md` → "Hot reload").
 DevTools debugging works as usual (`START_DEVTOOLS=true` in `.env`, or pass
 `--inspect=9229` through: `pnpm run dev --inspect=9229`). Console messages
 prefixed `[vortex-hmr]` report applied updates and fallback reloads. Note that
 hot-swapped code can make _line-based_ breakpoints go stale until the next
-full reload — reload the window (Ctrl+R) if breakpoints stop hitting.
+full reload; reload the window (Ctrl+R) if breakpoints stop hitting.
 
 ### Set Breakpoints
 
@@ -70,12 +71,11 @@ VS Code debug configurations are defined in `.vscode/launch.json`. The default *
 
 #### Core Profiles
 
-| Profile                | Purpose                                      | Notes                                                                   |
-| ---------------------- | -------------------------------------------- | ----------------------------------------------------------------------- |
-| Debug Electron         | Launches main + renderer (compound)          | **Recommended**; default F5 workflow                                    |
-| Debug Main Process     | Launches Electron main process only          | Good for startup, IPC, filesystem, updater work                         |
-| Debug Renderer Process | Attaches to renderer on port `9222`          | Start the main process first (`Debug Main Process` or `pnpm run start`) |
-| Debug Jest Tests       | Launches Jest with the args in `launch.json` | Update args per test                                                    |
+| Profile                | Purpose                             | Notes                                                                   |
+| ---------------------- | ----------------------------------- | ----------------------------------------------------------------------- |
+| Debug Electron         | Launches main + renderer (compound) | **Recommended**; default F5 workflow                                    |
+| Debug Main Process     | Launches Electron main process only | Good for startup, IPC, filesystem, update check work                    |
+| Debug Renderer Process | Attaches to renderer on port `9222` | Start the main process first (`Debug Main Process` or `pnpm run start`) |
 
 #### System Electron Profiles
 
@@ -88,35 +88,19 @@ If your environment requires the system-provided Electron package (for example N
 
 **NixOS note:** Start VS Code from `nix develop` or use direnv so `electron` is on `PATH`.
 
-#### Special Modes (Optional)
-
-| Profile                      | Purpose                             | Notes                                                                                                                        |
-| ---------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| Debug Electron (Staging)     | Main + renderer with the updater on | Sets `VORTEX_DEV_UPDATER=1` and `VORTEX_UPDATER_REPO=Nexus-Mods/Vortex-Staging` to test release updates via [Vortex-Staging] |
-| Debug Main Process (Staging) | Main only with the updater on       | Same as above                                                                                                                |
-
-### Staging
-
-- **Staging**: runs the updater against [Vortex-Staging] instead of the production repo, to test
-  release updates before they are undrafted on the main repo.
-
-The updater does nothing at all in a build run from source unless `VORTEX_DEV_UPDATER=1` is set,
-which is why the staging profiles set it alongside the repo override. `VORTEX_UPDATER_REPO` takes
-any `owner/repo`, so the same trick points a build at a scratch repo.
-
 ### Debug Only One Process (Optional)
 
-- **Main only** for app lifecycle, IPC, filesystem, auto-updater, and extension loading.
+- **Main only** for app lifecycle, IPC, filesystem, update checks, and extension loading.
 - **Renderer only** for React/Redux UI behavior without stepping through main-process code.
 - **Single-process** debugging reduces noise when one side is noisy or restarting.
 
 ### Debugging Main Process Only
 
-Use **Debug Main Process** (or its staging variant) when you want to inspect startup, IPC, or background logic without attaching to the renderer. It launches Electron and also enables the renderer debugging port (`9222`) so you can attach later if needed.
+Use **Debug Main Process** (or **Debug Main Process (System Electron)**) when you want to inspect startup, IPC, or background logic without attaching to the renderer. It launches Electron and also enables the renderer debugging port (`9222`) so you can attach later if needed.
 
 ### Debugging Renderer Process Only
 
-1. Start Vortex with **Debug Main Process**, **Debug Main Process (Staging)**, or `pnpm run start`.
+1. Start Nyastra's Mod Manager with **Debug Main Process**, **Debug Main Process (System Electron)**, or `pnpm run start`.
 2. Launch **Debug Renderer Process** to attach to port `9222`.
 3. Set breakpoints in `src/renderer/src/renderer.tsx`, `src/renderer/src/views/*.tsx`, and `src/renderer/src/extensions/**/*.ts`.
 
@@ -166,21 +150,16 @@ JSON.stringify(download, null, 2);
 
 ## Log Files
 
-Vortex writes detailed logs that are invaluable for debugging.
+Nyastra's Mod Manager writes detailed logs that are invaluable for debugging.
 
 ### Log Locations
 
-**Development Build** (run from source; Electron names the folder after the
-`@vortex/main` package):
+Both development and production builds write logs under `$XDG_CONFIG_HOME/NyastraModManager`
+(defaulting to `~/.config/NyastraModManager/`), unless `--user-data` or `ELECTRON_USERDATA`
+overrides the profile path:
 
 ```
-%appdata%/@vortex/main/*.log
-```
-
-**Production Build:**
-
-```
-%appdata%/vortex/*.log
+~/.config/NyastraModManager/vortex.log
 ```
 
 ### Log Levels
@@ -192,15 +171,15 @@ Vortex writes detailed logs that are invaluable for debugging.
 
 ### Reading Logs
 
-```powershell
-# Tail the latest log file (PowerShell)
-Get-Content "$env:APPDATA\@vortex\main\vortex.log" -Wait -Tail 50
+```bash
+# Tail the current log file
+tail -n 50 -f ~/.config/NyastraModManager/vortex.log
 
 # Filter for errors only
-Get-Content "$env:APPDATA\@vortex\main\vortex.log" | Select-String "ERRO"
+grep "ERRO" ~/.config/NyastraModManager/vortex.log
 
 # Search for specific keyword
-Get-Content "$env:APPDATA\@vortex\main\vortex.log" | Select-String "download"
+grep "download" ~/.config/NyastraModManager/vortex.log
 ```
 
 ### Adding Log Statements
@@ -236,20 +215,18 @@ log("error", "download failed", {
 
 ## Diagnostic Environment Variables
 
-Set these in `.env` or in the environment of the launching shell. The updater and
-telemetry ones are owned by the docs listed, which have the full context.
+Set these in `.env` or in the environment of the launching shell. The telemetry and
+E2E ones are owned by the docs listed, which have the full context.
 
-| Variable                                                  | Effect                                                                                                                  |
-| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `VORTEX_TRACE_DB_WRITES=1`                                | Per-write breadcrumbs in `LevelPersist`. See below                                                                      |
-| `VORTEX_ENABLE_LOGGING=1`                                 | Turns on file logging in a build that isn't `NODE_ENV=development`                                                      |
-| `START_DEVTOOLS=true`                                     | Opens DevTools on launch                                                                                                |
-| `DEBUG_REACT_RENDERS=true`                                | Stops window focus and blur updating state, so inspecting renders doesn't cause any                                     |
-| `HIGHLIGHT_I18N=true`                                     | Uppercases every translated string and prefixes it `TT:`, so hardcoded strings stand out. Traces duplicate translations |
-| `VORTEX_DEV_UPDATER=1`, `VORTEX_UPDATER_REPO`             | The updater from source, and which repo it reads. See [updater.md](updater.md)                                          |
-| `VORTEX_UPDATER_API_BASE`, `VORTEX_UPDATER_DOWNLOAD_BASE` | Point the updater at the mock feed. See [updater-testing.md](updater-testing.md)                                        |
-| `VORTEX_COLLECTOR_URL`                                    | OTLP endpoint override. See [error-reporting/telemetry-otel.md](error-reporting/telemetry-otel.md)                      |
-| `VORTEX_E2E=1`, `VORTEX_E2E_HEADLESS=1`                   | Set by the Playwright harness. See [testing.md](testing.md)                                                             |
+| Variable                                | Effect                                                                                                                                                |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VORTEX_TRACE_DB_WRITES=1`              | Per-write breadcrumbs in `LevelPersist`. See below                                                                                                    |
+| `VORTEX_ENABLE_LOGGING=1`               | Turns on file logging in a build that isn't `NODE_ENV=development`                                                                                    |
+| `START_DEVTOOLS=true`                   | Opens DevTools on launch                                                                                                                              |
+| `DEBUG_REACT_RENDERS=true`              | Stops window focus and blur updating state, so inspecting renders doesn't cause any                                                                   |
+| `HIGHLIGHT_I18N=true`                   | Uppercases every translated string and prefixes it `TT:`, so hardcoded strings stand out. Traces duplicate translations                               |
+| `VORTEX_COLLECTOR_URL`                  | OTLP endpoint override (exports remain disabled in Nyastra's Mod Manager). See [error-reporting/telemetry-otel.md](error-reporting/telemetry-otel.md) |
+| `VORTEX_E2E=1`, `VORTEX_E2E_HEADLESS=1` | Set by the Playwright harness. See [testing.md](testing.md)                                                                                           |
 
 ### `VORTEX_TRACE_DB_WRITES=1`
 
@@ -467,29 +444,35 @@ Sometimes issues only occur in production builds. Here's how to debug them.
 ### Build Production (Unsigned)
 
 ```bash
-# Creates an unsigned installer (run from the repo root)
-pnpm package:nosign
+# Creates unsigned Linux artifacts in dist/ (run from the repo root)
+NODE_ENV=production pnpm nx run @vortex/main:publish
+pnpm --filter @vortex/main run package:nosign --x64
 ```
 
-This downloads required redistributables and creates an unsigned installer in `dist/` directory.
+See [packaging/linux.md](packaging/linux.md) for full packaging and staging steps.
 
 ### Enable Source Maps
 
-Production builds use webpack which creates source maps. Ensure they're not excluded:
+The main process uses Rolldown (`src/main/build.mjs` and `config/rolldown.mjs`),
+and the renderer uses webpack (`src/renderer/webpack.config.cjs`). Both emit
+source maps in production builds:
 
 ```bash
-# Check webpack config includes source maps
-cat src/main/webpack.config.cjs | grep "devtool"
+# Main-process Rolldown sourcemap option
+grep "sourcemap" config/rolldown.mjs
+
+# Renderer webpack devtool option
+grep "devtool" src/renderer/webpack.config.cjs
 ```
 
 ### Debug Production Build
 
-1. Install the production build
+1. Build or install the Linux package
 2. Launch from command line with DevTools:
 
 ```bash
-# Windows
-"C:\Program Files\Black Tree Gaming Ltd\Vortex\Vortex.exe" --remote-debugging-port=9222
+# Linux unpacked build (or ~/.local/share/nyastra-mod-manager/app/nyastra-mod-manager)
+./dist/linux-unpacked/nyastra-mod-manager --remote-debugging-port=9222
 
 # Then attach Chrome DevTools
 chrome://inspect
@@ -500,54 +483,51 @@ chrome://inspect
 Production logs are in:
 
 ```
-%appdata%/vortex/vortex.log
+~/.config/NyastraModManager/vortex.log
 ```
 
 `vortex.log` is the current file. Rotated files are `vortex1.log` to `vortex4.log`, with higher
 numbers being older. Help > Create support bundle packages all of them, the three newest crash
 dumps from `temp/dumps` and a state export into one `.7z` under
-`%appdata%/vortex/temp/support_bundles/`. Usernames in profile paths become `<USER>` and the
+`~/.config/NyastraModManager/temp/support_bundles/`. Usernames in profile paths become `<USER>` and the
 access tokens on signed download links become `REDACTED`; hosts, file names and expiry times are
 kept.
 
 ### C++ Native Modules
 
-**Projects:**
+**Modules:**
 
-- winapi-bindings
-- loot
-- gamebryo-savegame
+- `leveldown`
+- `drivelist`
+- `loot`
+- `font-scanner`
+- `xxhash-addon`
+- `@nexusmods/fomod-installer-native`
 
-**Debugging with Visual Studio:**
+**Debugging with `gdb` or `lldb`:**
 
-1. Build in Debug mode:
+1. Rebuild the native module with debug symbols:
 
 ```bash
-cd node_modules/winapi-bindings
+cd node_modules/<module>
 node-gyp rebuild --debug
 ```
 
-2. Attach Visual Studio debugger:
-    - Debug → Attach to Process
-    - Select `electron.exe`
-    - Set breakpoints in `.cpp` files
+2. Attach `gdb` (or `lldb`) to the running Electron process:
 
-3. Debug symbols location:
-
-```
-node_modules/<module>/build/Debug/<module>.pdb
+```bash
+gdb -p $(pgrep -f "electron|nyastra-mod-manager" | head -n 1)
 ```
 
 ### Native Module Crashes
 
 If a native module crashes:
 
-1. Check log files for stack traces
-2. Look for `EXCEPTION_ACCESS_VIOLATION` errors
-3. Check Windows Event Viewer:
-    - Run `eventvwr.msc`
-    - Windows Logs → Application
-    - Look for errors from `electron.exe` or `Vortex.exe`
+1. Check `~/.config/NyastraModManager/vortex.log` for stack traces
+2. Check Crashpad minidumps under `~/.config/NyastraModManager/temp/dumps/`
+3. Inspect systemd core dumps or backtraces if enabled:
+    - `coredumpctl list`
+    - `coredumpctl debug <pid>`
 
 ---
 
@@ -559,11 +539,11 @@ If a native module crashes:
 
 **Solutions:**
 
-1. Rebuild the project: `pnpm run build`
+1. Rebuild the program: `pnpm run build`
 2. Check source maps exist in `src/main/build/` directory
 3. Verify `outFiles` in launch.json matches build output
 4. Clear VS Code breakpoint cache: Restart VS Code
-5. Check file path matches (Windows path separators)
+5. Check file path matches in `resolveSourceMapLocations` and `outFiles`
 
 ### "Cannot find module" Errors
 
@@ -648,13 +628,13 @@ const handleClick = useCallback(() => {
 1. Add timing code:
 
 ```typescript
-// In src/main.ts
+// In src/main/src/main.ts
 console.time("startup");
 // ... startup code ...
 console.timeEnd("startup");
 ```
 
-2. Check `postinstall.js` for native module build times
+2. Check `src/main/postinstall.mjs` for native module build times
 3. Profile extension loading in ExtensionManager
 
 ### Slow Operations
@@ -678,11 +658,11 @@ console.timeEnd("operation-name"); // Logs: "operation-name: 1234ms"
 
 ### Remote Debugging
 
-Debug Vortex running on another machine:
+Debug Nyastra's Mod Manager running on another machine:
 
 ```bash
 # On remote machine
-vortex.exe --remote-debugging-port=9222
+nyastra-mod-manager --remote-debugging-port=9222
 
 # On your machine
 chrome://inspect
@@ -714,5 +694,3 @@ contentTracing.startRecording(
 ```
 
 View traces at: `chrome://tracing`
-
-[Vortex-Staging]: https://github.com/Nexus-Mods/Vortex-Staging

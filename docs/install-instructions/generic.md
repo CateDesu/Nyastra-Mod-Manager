@@ -8,12 +8,8 @@ Install [.NET 10 SDK] for building .NET projects.
 
 ## Python And C/C++ Toolchain
 
-Vortex depends on native Node modules which require [node-gyp]. You need a
+Nyastra's Mod Manager depends on native Node modules which require [node-gyp]. You need a
 [supported Python version] and a C/C++ toolchain.
-
-### Windows
-
-Use [Windows setup] for full Windows prerequisites.
 
 ### Linux
 
@@ -38,5 +34,4 @@ After these prerequisites are installed, continue with [Shared Setup].
 [node-gyp]: https://github.com/nodejs/node-gyp
 [NixOS Setup]: ./nixos.md
 [Shared Setup]: ./shared.md
-[Windows setup]: ./windows.md
 [supported Python version]: https://devguide.python.org/versions/

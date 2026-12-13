@@ -1,7 +1,6 @@
 import type { SpawnOptions } from "child_process";
 import { spawn } from "child_process";
 import { EventEmitter } from "events";
-import * as net from "net";
 import * as path from "path";
 
 import { isPromiseLike, VCREDIST_URL } from "@vortex/shared";
@@ -13,7 +12,6 @@ import type { OpenDialogOptions, SaveDialogOptions } from "electron";
 import * as fs from "fs-extra";
 import * as fuzz from "fuzzball";
 import type { TOptions } from "i18next";
-import JsonSocket from "json-socket";
 import * as _ from "lodash";
 import type { IHashResult, ILookupResult, IModInfo } from "modmeta-db";
 import type * as modmetaT from "modmeta-db";

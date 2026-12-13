@@ -24,7 +24,7 @@ a doc nobody reads.
 
 ## Naming
 
-- Kebab-case, lowercase: `repo-layout.md`, `cherry-pick-workflow.md`.
+- Kebab-case, lowercase: `repo-layout.md`, `linux-extensions.md`.
 - Name the topic, not the document type: `frontend.md`, not `frontend-guide.md`.
 - A subdirectory groups one subsystem and gets its own `README.md` index once it
   holds three or more files. [error-reporting/](error-reporting/README.md) is the

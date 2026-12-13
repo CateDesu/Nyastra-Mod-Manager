@@ -19,13 +19,11 @@ import extractExeIcon from "../../../util/exeIcon";
 import * as fs from "../../../util/fs";
 import type { Normalize } from "../../../util/getNormalizeFunc";
 import getNormalizeFunc from "../../../util/getNormalizeFunc";
-import getVortexPath from "../../../util/getVortexPath";
 import StarterInfo from "../../../util/StarterInfo";
 import type { ISteamEntry } from "../../../util/Steam";
 import { getSafe } from "../../../util/storeHelper";
 import * as storeLookup from "../../../util/storeLookup";
 import { truthy } from "../../../util/util";
-import { modPathsForGame } from "../../mod_management/selectors";
 import type { IDiscoveryResult } from "../types/IDiscoveryResult";
 import type { IToolStored } from "../types/IToolStored";
 import { getGameStores, getGameStoresSafe } from "./getGame";
@@ -717,34 +715,6 @@ export function searchDiscovery(
   ).then(() => totalRead);
 }
 
-export async function suggestStagingPath(api: IExtensionApi, gameId: string): Promise<string> {
-  const state = api.getState();
-  const modPaths = modPathsForGame(state, gameId);
-
-  let statModPath: fs.Stats;
-
-  const idModPath = async (testPath: string) => {
-    try {
-      statModPath = await fs.statAsync(testPath);
-    } catch (err) {
-      const code = getErrorCode(err);
-      if (code === "ENOENT") {
-        await idModPath(path.dirname(testPath));
-      } else {
-        throw err;
-      }
-    }
-  };
-
-  await idModPath(modPaths[""]);
-  const statUserData = await fs.statAsync(getVortexPath("userData"));
-
-  let suggestion: string;
-
-  {
-    // main mod folder is on same drive as userdata, use a subdirectory below that
-    suggestion = path.join("{USERDATA}", "{game}", "mods");
-  }
-
-  return suggestion;
+export async function suggestStagingPath(_api: IExtensionApi, _gameId: string): Promise<string> {
+  return path.join("{USERDATA}", "{game}", "mods");
 }

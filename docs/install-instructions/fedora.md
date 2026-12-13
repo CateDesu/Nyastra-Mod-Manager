@@ -41,5 +41,5 @@ After the packages above are installed, continue with [Shared Setup].
 [Fedora package search]: https://packages.fedoraproject.org/
 [Shared Setup]: ./shared.md
 [.NET 10 install docs for Fedora]: https://learn.microsoft.com/en-gb/dotnet/core/install/linux-fedora
-[PR]: https://github.com/Nexus-Mods/Vortex/compare
-[issue]: https://github.com/Nexus-Mods/Vortex/issues/new?assignees=&labels=&projects=&template=bug_report.md&title=
+[PR]: https://github.com/CateDesu/Nyastra-Mod-Manager/compare
+[issue]: https://github.com/CateDesu/Nyastra-Mod-Manager/issues/new?template=bug_report.md

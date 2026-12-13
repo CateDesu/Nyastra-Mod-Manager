@@ -8,8 +8,6 @@ import { IDeployment, IFNISPatch } from "./types";
 // most of these are invalid on windows only but it's not worth the effort allowing them elsewhere
 const INVALID_CHARS = /[:/\\*?"<>|]/g;
 
-const CHECK_FOR_WINDOW_FREQUENCY = 1000; // ms
-
 function sanitizeProfileName(input: string) {
   return input.replace(INVALID_CHARS, "_");
 }
