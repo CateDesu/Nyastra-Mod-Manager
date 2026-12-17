@@ -52,7 +52,9 @@ test("reconcileOrphanedArchive refreshes downloads for an untracked file present
   makeApi,
 }) => {
   statMock.mockResolvedValue({} as never);
-  const { api } = makeApi({ downloads: { "dl-1": makeDownload({ localPath: "other.zip" }) } });
+  const { api } = makeApi({
+    downloads: { "dl-1": makeDownload({ game: ["other"], localPath: "mod.zip" }) },
+  });
   const refreshed = trackRefresh(api);
   await reconcileOrphanedArchive(api, "skyrimse", "mod.zip");
   expect(refreshed).toEqual(["skyrimse"]);

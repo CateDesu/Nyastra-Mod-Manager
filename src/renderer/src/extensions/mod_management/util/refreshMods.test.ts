@@ -99,7 +99,10 @@ describe("refreshMods", () => {
         attributes: { fileName: "GoodMod.7z" },
       }),
     };
-    const downloads = { freshId: makeDownload({ id: "freshId", localPath: "GoodMod.7z" }) };
+    const downloads = {
+      wrong: makeDownload({ game: ["other"], localPath: "GoodMod.7z" }),
+      freshId: makeDownload({ id: "freshId", localPath: "GoodMod.7z" }),
+    };
 
     const harness = await run(mods, ["Good Mod-1-0-0"], downloads);
 
@@ -124,7 +127,10 @@ describe("refreshMods", () => {
         installationPath: "Survivor-1-0-0",
       }),
     };
-    const downloads = { freshId: makeDownload({ id: "freshId", localPath: "SkyUI.7z" }) };
+    const downloads = {
+      wrong: makeDownload({ game: ["other"], localPath: "GoodMod.7z" }),
+      freshId: makeDownload({ id: "freshId", localPath: "SkyUI.7z" }),
+    };
 
     const harness = await run(mods, ["Survivor-1-0-0"], downloads);
 

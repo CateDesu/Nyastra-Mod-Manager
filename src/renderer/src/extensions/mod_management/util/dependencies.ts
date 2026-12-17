@@ -6,7 +6,7 @@ import normalizeUrl from "normalize-url";
 import * as semver from "semver";
 
 import type { IExtensionApi } from "../../../types/IExtensionContext";
-import type { IDownload } from "../../../types/IState";
+import type { IDownload, IState } from "../../../types/IState";
 import { modRuleId } from "../../../util/collectionInstallSession";
 import ConcurrencyLimiter from "../../../util/ConcurrencyLimiter";
 import { NotFound, ProcessCanceled, UserCanceled } from "../../../util/CustomErrors";
@@ -14,6 +14,8 @@ import { log } from "../../../util/log";
 import { activeGameId } from "../../../util/selectors";
 import { getSafe } from "../../../util/storeHelper";
 import { semverCoerce, truthy } from "../../../util/util";
+import { supportsDownload } from "../../download_management/util/metadataScope";
+import type { IGameStored } from "../../gamemode_management/types/IGameStored";
 import type { IDependency, ILookupResultEx } from "../types/IDependency";
 import type { IDownloadHint, IMod, IModReference, IModRule } from "../types/IMod";
 import { findModByRef } from "./findModByRef";
@@ -243,13 +245,13 @@ export function lookupFromDownload(download: IDownload): IModLookupInfo {
   // the modid/fileid may be stored in different places).
   // Newer versions should be more consistent but existing downloads may still be messy
   const modId =
-    download.modInfo?.meta?.details?.modId ??
     download.modInfo?.nexus?.ids?.modId ??
+    download.modInfo?.meta?.details?.modId ??
     download.modInfo?.ids?.modId;
 
   const fileId =
-    download.modInfo?.meta?.details?.fileId ??
     download.modInfo?.nexus?.ids?.fileId ??
+    download.modInfo?.meta?.details?.fileId ??
     download.modInfo?.ids?.fileId;
 
   return {
@@ -267,16 +269,43 @@ export function lookupFromDownload(download: IDownload): IModLookupInfo {
   };
 }
 
+export function dependencyArchive(
+  download: IDownload,
+  gameId: string,
+  state?: IState | IGameStored[],
+): boolean {
+  const info = download?.modInfo;
+  return (
+    !!download &&
+    download.state !== "failed" &&
+    (!gameId ||
+      supportsDownload(
+        state,
+        download.game ?? [],
+        gameId,
+        info?.source === "nexus" || info?.nexus != null,
+      )) &&
+    !info?.collectionSlug &&
+    !info?.nexus?.ids?.collectionSlug &&
+    info?.nexus?.ids?.collectionId == null
+  );
+}
+
 export function findDownloadByRef(
   reference: IReference,
   downloads: { [dlId: string]: IDownload },
+  state?: IState | IGameStored[],
+  fallbackGameId?: string,
 ): string {
   if (!reference) {
     return undefined;
   }
+  if (!reference.gameId && fallbackGameId) reference = { ...reference, gameId: fallbackGameId };
   if (reference["md5Hint"] !== undefined) {
     const result = Object.keys(downloads).find(
-      (dlId) => downloads[dlId].fileMD5 === reference["md5Hint"],
+      (dlId) =>
+        downloads[dlId].fileMD5 === reference["md5Hint"] &&
+        dependencyArchive(downloads[dlId], reference.gameId, state),
     );
     if (result !== undefined) {
       return result;
@@ -303,12 +332,12 @@ export function findDownloadByRef(
     const existing: string[] = Object.keys(downloads)
       .filter((dlId: string): boolean => {
         const download: IDownload = downloads[dlId];
-        const isRelevantDownload =
-          download.game.includes(reference.gameId) && !download.modInfo?.collectionSlug;
-        if (download.state === "failed" || !isRelevantDownload) {
+        if (!dependencyArchive(download, reference.gameId, state)) {
           return false;
         }
         const lookup = lookupFromDownload(download);
+        if (reference.gameId && !lookup.game.includes(reference.gameId))
+          lookup.game = [...lookup.game, reference.gameId];
         const fileIdSet = new Set<string>();
         const nameSet = new Set<string>();
         fileIdSet.add(lookup?.fileId?.toString?.());
@@ -320,7 +349,7 @@ export function findDownloadByRef(
           fileId: parseInt(lookup?.fileId, 10),
           fileIds: Array.from(fileIdSet).filter(truthy),
           fileNames: Array.from(nameSet).filter(truthy),
-          gameId: download.game[0],
+          gameId: reference.gameId ?? download.game[0],
         };
         return fuzzy || bundled
           ? testModReference(lookup, reference, undefined, fuzzy)
@@ -360,7 +389,7 @@ async function gatherDependenciesGraph(
   const downloads = state.persistent.downloads.files;
   const mods = state.persistent.mods[gameMode] ?? {};
 
-  const downloadId = findDownloadByRef(rule.reference, downloads);
+  const downloadId = findDownloadByRef(rule.reference, downloads, state, gameMode);
   if (!downloadId) {
     log("debug", "no download found", { ref: rule.reference.logicalFileName });
   } else {
@@ -501,9 +530,8 @@ function gatherDependencies(
   recommendations: boolean,
   progressCB?: (percent: number) => void,
   addToCache?: (download: IDownload) => void,
+  gameMode: string = activeGameId(api.getState()),
 ): Promise<IDependency[]> {
-  const state = api.getState();
-  const gameMode: string = activeGameId(state);
   const requirements: IModRule[] =
     rules === undefined
       ? []

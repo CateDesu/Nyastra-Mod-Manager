@@ -225,7 +225,7 @@ function updateFileAttributes(
   mod: IMod,
   files: IModFiles,
 ) {
-  const { fileId, isPrimary } = mod.attributes ?? {};
+  let { fileId, isPrimary } = mod.attributes ?? {};
   if (fileId === undefined) {
     // mod.attributes.name may include a counter (.1, .2) at the end that would confuse
     // the following comparison against fileInfo.file_name so we're cutting off all extension.
@@ -236,8 +236,8 @@ function updateFileAttributes(
         : noExt(fileInfo.file_name) === noExt(mod.attributes?.name),
     );
     if (candidate !== undefined) {
-      fileId === candidate.file_id;
-      isPrimary === candidate.is_primary;
+      fileId = candidate.file_id;
+      isPrimary = candidate.is_primary;
       dispatch(setModAttribute(gameId, mod.id, "fileId", candidate.file_id));
       if (getSafe(mod.attributes, ["version"], undefined) === undefined) {
         dispatch(setModAttribute(gameId, mod.id, "version", candidate.version));
@@ -377,7 +377,7 @@ export function retrieveModInfo(
   const nexusIdNum = parseInt(nexusModId, 10);
   // if the endorsement state is unknown, request it
   return PromiseBB.resolve(
-    nexus.getModInfo(nexusIdNum, nexusGameId(gameById(store.getState(), gameId))),
+    nexus.getModInfo(nexusIdNum, nexusGameId(gameById(store.getState(), gameId), gameId)),
   )
     .then((modInfo: IModInfo) => {
       if (modInfo !== undefined) {

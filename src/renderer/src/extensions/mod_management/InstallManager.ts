@@ -129,7 +129,6 @@ import {
   activeGameId,
   activeProfile,
   downloadPathForGame,
-  gameProfiles,
   installPathForGame,
   knownGames,
   lastActiveProfileForGame,
@@ -154,15 +153,28 @@ import { finishDownload } from "../download_management/actions/state";
 import type { IDownload } from "../download_management/types/IDownload";
 import {
   downloadArchivePath,
+  MANAGED_ARCHIVE_KEY,
   removeArchiveFile,
   withArchiveMutation,
 } from "../download_management/util/archiveOwnership";
+import {
+  canReuseArchive,
+  findArchive,
+  findExistingArchive,
+} from "../download_management/util/findArchive";
 import getDownloadGames from "../download_management/util/getDownloadGames";
+import {
+  downloadDomains,
+  metadataGame,
+  scopeToDomains,
+  supportsDownload,
+} from "../download_management/util/metadataScope";
 import { appendReferenceTagActions } from "../download_management/util/referenceTags";
 import { SITE_ID } from "../gamemode_management/constants";
 import { discoveryByGame } from "../gamemode_management/selectors";
 import type { IModType } from "../gamemode_management/types/IModType";
 import { getGame } from "../gamemode_management/util/getGame";
+import NXMUrl from "../nexus_integration/NXMUrl";
 import { convertGameIdReverse } from "../nexus_integration/util/convertGameId";
 import { setModEnabled, setModsEnabled } from "../profile_management/actions/profiles";
 import {
@@ -194,6 +206,7 @@ import type { IReplaceChoice, ReplaceChoice } from "./types/IReplaceChoice";
 import type { ISupportedResult, ITestSupportedDetails, TestSupported } from "./types/TestSupported";
 import { getCSharpScriptAllowListForGame } from "./util/cSharpScriptAllowList";
 import gatherDependencies, {
+  dependencyArchive,
   findDownloadByRef,
   lookupFromDownload,
   selectedOptionalRules,
@@ -220,7 +233,7 @@ import testModReference, {
   modMatchesInstallSpec,
   referenceEqual,
   ruleInstallSpec,
-  testRefByIdentifiers,
+  testDownloadReference,
 } from "./util/testModReference";
 
 // Interface for tracking active installation information
@@ -283,6 +296,34 @@ async function buildFileList(basePath: string): Promise<string[]> {
   return fileList;
 }
 
+export function redownloadArchive(api: IExtensionApi, archiveId: string) {
+  const download = api.getState().persistent.downloads.files[archiveId];
+  if (!download?.urls?.length || !download.localPath) return;
+  const [game, ...compatibleGames] = getDownloadGames(download);
+  if (!game) return;
+  const info = { ..._.omit(download.modInfo, MANAGED_ARCHIVE_KEY), game };
+  api.events.emit(
+    "remove-download",
+    archiveId,
+    (error: Error | null) => {
+      if (error) {
+        api.showErrorNotification("Failed to remove download", error);
+        return;
+      }
+      api.events.emit(
+        "start-download",
+        download.urls,
+        info,
+        download.localPath,
+        undefined,
+        undefined,
+        { compatibleGames },
+      );
+    },
+    { confirmed: true },
+  );
+}
+
 export const INI_TWEAKS_PATH = "Ini Tweaks";
 
 export const INSTALL_ACTION = "Update current profile";
@@ -298,11 +339,9 @@ function nop() {
   // nop
 }
 
-function findDownloadByReferenceTag(
-  downloads: Record<string, IDownload>,
-  reference: IModReference,
-): string | null {
-  const dlId = findDownloadByRef(reference, downloads);
+function findDownloadByReferenceTag(state: IState, reference: IModReference): string | null {
+  const downloads = state.persistent.downloads.files;
+  const dlId = findDownloadByRef(reference, downloads, state);
   if (dlId) {
     return dlId;
   }
@@ -314,18 +353,19 @@ function findDownloadByReferenceTag(
   return (
     Object.keys(downloads).find(
       (id) =>
-        downloadHasReferenceTag(downloads[id], reference.tag) ||
-        (reference.md5Hint && downloads[id].fileMD5 === reference.md5Hint),
+        dependencyArchive(downloads[id], reference.gameId, state) &&
+        downloadHasReferenceTag(downloads[id], reference.tag),
     ) || null
   );
 }
 
 function getReadyDownloadId(
-  downloads: Record<string, IDownload>,
-  reference: { tag?: string; md5Hint?: string },
+  state: IState,
+  reference: IModReference,
   hasActiveOrPendingCheck: (downloadId: string) => boolean,
 ): string | null {
-  const downloadId = findDownloadByReferenceTag(downloads, reference);
+  const downloads = state.persistent.downloads.files;
+  const downloadId = findDownloadByReferenceTag(state, reference);
 
   if (!downloadId) {
     return null;
@@ -347,14 +387,15 @@ function findCollectionByDownload(
   state: IState,
   download: IDownload,
   sourceModId?: string,
+  attemptGameId?: string,
 ): { collectionMod: IMod; matchingRule: IModRule; gameId: string } | null {
-  const gameId = activeProfile(state)?.gameId;
-  if (!gameId) {
-    log("debug", "No active game profile", { downloadId: download.id });
-    return null;
-  }
-
   const activeCollection = getCollectionActiveSession(state);
+  const gameId = attemptGameId ?? activeCollection?.gameId ?? activeProfile(state)?.gameId;
+  if (!gameId) return null;
+  const games = getDownloadGames(download);
+  if (!supportsDownload(state, games, gameId) && games[0] !== SITE_ID) return null;
+  const lookup = lookupFromDownload(download);
+  lookup.game = games;
   // Always try direct rule matching when sourceModId is available - this uses
   // testModReference which is more robust than the session-based field equality
   // checks below.  Previously this was gated on activeCollection == null which
@@ -370,12 +411,12 @@ function findCollectionByDownload(
       return null;
     }
 
-    const lookup = lookupFromDownload(download);
-
     // Download lookups will not hold any patch/filelist/installerChoices info.
     //  Which is why in this case we want to ensure that we only match using regular reference fields.
-    const matchingRule = collectionMod.rules?.find((rule) =>
-      testModReference(lookup, rule.reference),
+    const matchingRule = collectionMod.rules?.find(
+      (rule) =>
+        (games[0] !== SITE_ID || games.includes(gameId) || rule.reference?.gameId === SITE_ID) &&
+        testDownloadReference(state, lookup, rule.reference),
     );
 
     if (matchingRule) {
@@ -384,14 +425,18 @@ function findCollectionByDownload(
   }
 
   // Get the current active collection installation
-  if (!activeCollection?.collectionId) {
+  if (
+    !activeCollection?.collectionId ||
+    activeCollection.gameId !== gameId ||
+    (sourceModId && activeCollection.collectionId !== sourceModId)
+  ) {
     log("debug", "No active collection installation found", {
       downloadId: download.id,
     });
     return null;
   }
 
-  const matchingRule = getCollectionModByReference(state, lookupFromDownload(download));
+  const matchingRule = getCollectionModByReference(state, lookup);
   if (!matchingRule) {
     log("debug", "No matching rule found in collection for download", {
       downloadId: download.id,
@@ -732,7 +777,12 @@ class InstallManager {
     }
 
     // Check if this download is part of a collection installation
-    const collectionInfo = findCollectionByDownload(state, download, sourceModId);
+    const collectionInfo = findCollectionByDownload(
+      state,
+      download,
+      sourceModId,
+      this.mDependencyAttempts.get(sourceModId)?.gameId,
+    );
     if (!collectionInfo) {
       return false;
     }
@@ -918,8 +968,16 @@ class InstallManager {
       return;
     }
 
-    const downloads = api.getState().persistent.downloads.files;
-    const dlId = dep.download ?? findDownloadByReferenceTag(downloads, dep.reference);
+    const state = api.getState();
+    const gameId =
+      this.mDependencyAttempts.get(sourceModId)?.gameId ??
+      getCollectionActiveSession(state)?.gameId;
+    const dlId =
+      dep.download ??
+      findDownloadByReferenceTag(state, {
+        ...dep.reference,
+        gameId: dep.reference.gameId || gameId,
+      });
     if (dlId != null) {
       // Remove any active or pending installation for this dependency
       const installKey = this.generateDependencyInstallKey(sourceModId, dlId);
@@ -1526,9 +1584,26 @@ class InstallManager {
                     archivePath,
                     resultCount: modInfo.length,
                   });
-                  const match = metaLookupMatch(modInfo, path.basename(archivePath), installGameId);
+                  const state = api.getState();
+                  const domains = downloadDomains(state, [installGameId, ...downloadGameIds]);
+                  const match = metaLookupMatch(
+                    scopeToDomains(modInfo, domains, state),
+                    path.basename(archivePath),
+                    installGameId,
+                  );
+                  fullInfo.installGameId = installGameId;
                   if (match !== undefined) {
                     fullInfo.meta = match.value;
+                    if (archiveId == null && /^nxm:/i.test(match.value.sourceURI)) {
+                      const link = new NXMUrl(match.value.sourceURI);
+                      fullInfo.download.game = [metadataGame(state, link.gameId)];
+                      fullInfo.download.modInfo = {
+                        source: "nexus",
+                        nexus: {
+                          ids: { gameId: link.gameId, modId: link.modId, fileId: link.fileId },
+                        },
+                      };
+                    }
                     details.modReference = completeModRef(
                       details.modReference,
                       lookupToModRef(match.value, archiveMD5, installGameId),
@@ -1737,7 +1812,7 @@ class InstallManager {
                       [existingMod.id, "enabled"],
                       false,
                     );
-                    return this.userVersionChoice(existingMod, api.store).then(
+                    return this.userVersionChoice(existingMod, api.store, installGameId).then(
                       async (action: string) => {
                         checkInstall();
                         if (action === INSTALL_ACTION) {
@@ -2099,23 +2174,8 @@ class InstallManager {
                             {
                               title: "Delete & Redownload",
                               action: (dismiss) => {
-                                const state: IState = api.store.getState();
-                                const download = state.persistent.downloads.files[archiveId];
-                                api.events.emit(
-                                  "remove-download",
-                                  archiveId,
-                                  () => {
-                                    dismiss();
-                                    api.events.emit(
-                                      "start-download",
-                                      download.urls,
-                                      info.download,
-                                      path.basename(archivePath),
-                                    );
-                                  },
-                                  { confirmed: true },
-                                );
                                 dismiss();
+                                redownloadArchive(api, archiveId);
                               },
                             },
                           ],
@@ -3390,18 +3450,16 @@ class InstallManager {
     });
 
     // Check if any downloaded mods actually need requeuing (don't have active/pending installations)
-    const downloads = api.getState().persistent.downloads.files;
+    const downloads = state.persistent.downloads.files;
     let modsNeedingRequeue = 0;
 
     const phaseState = this.mPhaseTracker.get(sourceModId);
     const cache = phaseState?.downloadLookupCache;
 
     allDownloadedMods.forEach((mod: any) => {
-      const reference = mod.rule?.reference;
-      if (!reference) {
-        return;
-      }
-
+      const ref = mod.rule?.reference;
+      if (!ref) return;
+      const reference = ref.gameId ? ref : { ...ref, gameId: activeCollectionSession.gameId };
       let downloadId: string;
       const md5Value = reference.md5Hint ?? reference.fileMD5;
       if (cache) {
@@ -3412,13 +3470,13 @@ class InstallManager {
           downloadId = cache.byMd5.get(md5Value);
         } else {
           // This is probably a bundled mod - use full lookup
-          downloadId = getReadyDownloadId(downloads, reference, (id) =>
+          downloadId = getReadyDownloadId(state, reference, (id) =>
             this.hasActiveOrPendingInstallation(sourceModId, id),
           );
         }
-        if (downloadId && !downloads[downloadId]) {
+        if (downloadId && !dependencyArchive(downloads[downloadId], reference.gameId, state)) {
           // O(n) lookup if cached downloadId is invalid
-          downloadId = getReadyDownloadId(downloads, reference, (id) =>
+          downloadId = getReadyDownloadId(state, reference, (id) =>
             this.hasActiveOrPendingInstallation(sourceModId, id),
           );
         }
@@ -3428,7 +3486,7 @@ class InstallManager {
       } else {
         // Fallback to slow O(n) lookup if cache doesn't exist yet
         // This shouldn't happen often since cache is built as downloads finish
-        downloadId = getReadyDownloadId(downloads, reference, (id) =>
+        downloadId = getReadyDownloadId(state, reference, (id) =>
           this.hasActiveOrPendingInstallation(sourceModId, id),
         );
       }
@@ -3506,12 +3564,17 @@ class InstallManager {
       return;
     }
 
-    const downloads = api.getState().persistent.downloads.files;
+    const state = api.getState();
+    const downloads = state.persistent.downloads.files;
+    const gameId =
+      this.mDependencyAttempts.get(sourceModId)?.gameId ??
+      getCollectionActiveSession(state)?.gameId ??
+      activeGameId(state);
 
     // pure selection, see util/requeueCandidates: 'downloaded' members with a resolvable download at
     // or before the current phase. 'pending' members are already queued.
     const allDownloadedMods = selectRequeueCandidates(allMods, currentPhase, (reference) =>
-      this.findDownloadForMod(reference, downloads),
+      this.findDownloadForMod(reference, state, gameId),
     );
 
     const downloadedPhases = new Set<number>();
@@ -3536,8 +3599,6 @@ class InstallManager {
         const hasPendingOrActive = this.hasActiveOrPendingInstallation(sourceModId, downloadId);
 
         // Check if mod is already installed with matching installer choices and patches
-        const gameId =
-          this.mDependencyAttempts.get(sourceModId)?.gameId ?? activeGameId(api.getState());
         const mods = api.getState().persistent.mods[gameId] ?? {};
         // Identity + install spec: the mod counts as installed only if the wanted
         // install spec (installer choices / file list / patches) is present, otherwise
@@ -3770,7 +3831,14 @@ class InstallManager {
         key,
         sourceModId,
       );
-      gatherDependencies([rule], api, true, undefined, this.addToPhaseStateCache(api, attempt))
+      gatherDependencies(
+        [rule],
+        api,
+        true,
+        undefined,
+        this.addToPhaseStateCache(api, attempt),
+        session.gameId,
+      )
         .then((deps: IDependency[]): Promise<string | undefined> => {
           if (!isCurrentAttempt()) throw new UserCanceled();
           const dep = deps[0];
@@ -3933,7 +4001,6 @@ class InstallManager {
     ) {
       return;
     }
-    const downloads = state.persistent.downloads.files;
     const members = Object.values(session.mods);
 
     // Admitting the phase can also initialise allowedPhase (see below), which would let optionals
@@ -3951,7 +4018,7 @@ class InstallManager {
         // a bundled member ships inside the collection archive, so it needs no download either
         (mod.rule?.extra?.localPath != null ||
           (mod.rule?.reference != null &&
-            this.findDownloadForMod(mod.rule.reference, downloads) != null)),
+            this.findDownloadForMod(mod.rule.reference, state, session.gameId) != null)),
     );
     if (!ready) {
       return;
@@ -4081,8 +4148,10 @@ class InstallManager {
           collectionMod.rules.forEach((rule: any) => {
             const phase = rulePhase(rule);
             if (phase === curr && rule.reference?.tag) {
-              const downloadId = getReadyDownloadId(downloads, rule.reference, (id) =>
-                this.hasActiveOrPendingInstallation(sourceModId, id),
+              const downloadId = getReadyDownloadId(
+                apiState,
+                { ...rule.reference, gameId: rule.reference.gameId || gameId },
+                (id) => this.hasActiveOrPendingInstallation(sourceModId, id),
               );
 
               if (downloadId) {
@@ -5336,14 +5405,14 @@ class InstallManager {
     });
   }
 
-  private queryProfileCount(store: ThunkStore<IState>): number {
-    const state = store.getState();
-    const profiles = gameProfiles(state);
-    return profiles.length;
-  }
-
-  private userVersionChoice(oldMod: IMod, store: ThunkStore<IState>): Promise<string> {
-    const totalProfiles = this.queryProfileCount(store);
+  private userVersionChoice(
+    oldMod: IMod,
+    store: ThunkStore<IState>,
+    gameId: string,
+  ): Promise<string> {
+    const totalProfiles = Object.values(store.getState().persistent.profiles).filter(
+      (profile) => profile.gameId === gameId,
+    ).length;
     const batchAction = "remember-user-version-choice-action";
     const handleAction = (action: string, remember: boolean) => {
       if (remember) {
@@ -5912,7 +5981,10 @@ class InstallManager {
             }
 
             const startDownloadModInfo: any = {
-              game: convertGameIdReverse(knownGames(api.store.getState()), lookupResult.domainName),
+              game: convertGameIdReverse(
+                knownGames(api.store.getState()),
+                lookupResult.domainName || lookupResult.gameId,
+              ),
               source: lookupResult.source,
               name: lookupResult.logicalFileName,
               referer: resolvedReferer,
@@ -5940,7 +6012,14 @@ class InstallManager {
                   if (error == null) {
                     return resolve(id);
                   } else if (error instanceof AlreadyDownloaded) {
-                    return resolve(error.downloadId);
+                    const id = findExistingArchive(
+                      api.getState(),
+                      startDownloadModInfo.game,
+                      error,
+                      startDownloadModInfo,
+                      parsedUrl.toString(),
+                    );
+                    return id ? resolve(id) : reject(error);
                   } else if (parseError(error).data.kind === "download:is-html") {
                     // If this is a google drive link and the file exceeds the
                     //  virus testing limit, Google will return an HTML page asking
@@ -6004,8 +6083,8 @@ class InstallManager {
         lookupResult,
         wasCanceled,
         referenceTag,
+        campaign,
         fileName,
-        undefined,
         parentCollection,
       );
     }
@@ -6200,6 +6279,8 @@ class InstallManager {
         current.persistent.downloads.files[downloadId] !== expected ||
         expected?.state !== "finished" ||
         !expected.localPath ||
+        metadataGame(current, getDownloadGames(expected)[0]) !== gameId ||
+        path.dirname(downloadArchivePath(current, expected)) !== path.dirname(targetPath) ||
         downloadArchivePath(current, expected) !== downloadArchivePath(state, expected)
       ) {
         throw new ProcessCanceled("The bundled archive download changed");
@@ -6253,6 +6334,7 @@ class InstallManager {
             }
           },
           true,
+          gameId,
         );
       });
     return Promise.resolve(fs.statAsync(targetPath)).then(
@@ -6696,8 +6778,10 @@ class InstallManager {
         const downloads = state.persistent.downloads.files;
         let foundCount = 0;
         dependencies.forEach((dep: IDependency) => {
-          const downloadId = getReadyDownloadId(downloads, dep.reference, (id) =>
-            this.hasActiveOrPendingInstallation(sourceModId, id),
+          const downloadId = getReadyDownloadId(
+            state,
+            { ...dep.reference, gameId: dep.reference.gameId || gameId },
+            (id) => this.hasActiveOrPendingInstallation(sourceModId, id),
           );
 
           if (downloadId) {
@@ -6763,7 +6847,11 @@ class InstallManager {
       // trigger a previously pending download to start just to then be canceled too.
       // Obviously this is probably not a robust way of achieving that but what is?
       queuedDownloads.reverse().forEach((ref) => {
-        const dlId = findDownloadByRef(ref, downloadsNow);
+        const dlId = findDownloadByRef(
+          { ...ref, gameId: ref.gameId || gameId },
+          downloadsNow,
+          api.getState(),
+        );
         log("info", "cancel dependency dl", {
           name: renderModReference(ref),
           dlId,
@@ -6778,6 +6866,23 @@ class InstallManager {
     };
     attempt.cancelDownloads = clearQueued;
 
+    const sourceGame = (dep: IDependency) => {
+      const info = dep.lookupResults?.[0]?.value;
+      return metadataGame(
+        api.getState(),
+        info?.domainName || info?.gameId || dep.reference?.repo?.gameId || gameId,
+      );
+    };
+    const dependencyRequest = (dep: IDependency) => {
+      const value = dep.lookupResults[0]?.value;
+      return {
+        meta: {
+          source: value?.source,
+          details: value?.details,
+          sourceURI: typeof value?.sourceURI === "string" ? value.sourceURI : undefined,
+        },
+      };
+    };
     const queueDownload = (dep: IDependency): Promise<string> => {
       // mark the dependency as downloading on the collection session (no-op outside an
       // active collection session). Bundled mods are imported, not queued here, so they
@@ -6793,12 +6898,15 @@ class InstallManager {
       }
       return abort.signal.aborted
         ? Promise.reject(new UserCanceled(false))
-        : reconcileOrphanedArchive(api, gameId, dep.extra?.fileName)
+        : reconcileOrphanedArchive(api, sourceGame(dep), dep.extra?.fileName)
             .then(() =>
               this.downloadDependencyAsync(
                 dep.reference,
                 api,
-                dep.lookupResults[0].value,
+                {
+                  ...dep.lookupResults[0].value,
+                  gameId: dep.lookupResults[0].value.gameId || sourceGame(dep),
+                },
                 () => abort.signal.aborted,
                 dep.extra?.fileName,
                 parentCollection,
@@ -6834,39 +6942,29 @@ class InstallManager {
                 errMsg?.includes("already downloaded");
 
               if (isAlreadyDownloaded) {
-                if (err instanceof AlreadyDownloaded && err.downloadId !== undefined) {
-                  log("info", "File already downloaded, using existing download ID", {
-                    downloadId: err.downloadId,
+                const source = sourceGame(dep);
+                const existing = err instanceof AlreadyDownloaded ? err : undefined;
+                const find = () =>
+                  findArchive(
+                    api.getState(),
+                    source,
+                    (download) =>
+                      canReuseArchive(download, dependencyRequest(dep)) &&
+                      (!!existing?.downloadId ||
+                        (!!existing?.fileName && download.localPath === existing.fileName) ||
+                        downloadHasReferenceTag(download, dep.reference?.tag)),
+                    existing?.downloadId,
+                  );
+                const id = find();
+                if (id) return id;
+                if (existing?.downloadId || !existing?.fileName) throw err;
+                return new Promise<string>((resolve, reject) => {
+                  api.events.emit("refresh-downloads", source, () => {
+                    const refreshed = find();
+                    if (refreshed) resolve(refreshed);
+                    else reject(err);
                   });
-                  return Promise.resolve(err.downloadId);
-                }
-                // If file is already downloaded, check if we can find the download
-                // Try to find the download by filename
-                const alreadyDlErr = err instanceof AlreadyDownloaded ? err : undefined;
-                const currentDownloads = api.getState().persistent.downloads.files;
-                const downloadId = Object.keys(currentDownloads).find(
-                  (dlId) =>
-                    currentDownloads[dlId].localPath === alreadyDlErr?.fileName ||
-                    downloadHasReferenceTag(currentDownloads[dlId], dep.reference?.tag),
-                );
-
-                if (downloadId) {
-                  log("info", "Download already completed, using existing download", {
-                    downloadId,
-                  });
-                  return Promise.resolve(downloadId);
-                } else {
-                  // The download file exists but we can't find its record - refresh downloads and try again
-                  return new Promise((resolve) => {
-                    api.events.emit("refresh-downloads", gameId, () => {
-                      const currentDownloads = api.getState().persistent.downloads.files;
-                      const downloadId = Object.keys(currentDownloads).find(
-                        (dlId) => currentDownloads[dlId].localPath === alreadyDlErr?.fileName,
-                      );
-                      return downloadId ? resolve(downloadId) : resolve(null);
-                    });
-                  });
-                }
+                });
               }
 
               if (isNetworkError) {
@@ -6906,8 +7004,13 @@ class InstallManager {
               // Try to resolve the download by referenceTag if possible
               const tag = dep.reference?.tag;
               if (truthy(tag)) {
-                const foundId = Object.keys(currentDownloads).find((dlId) =>
-                  downloadHasReferenceTag(currentDownloads[dlId], tag),
+                const foundId = Object.keys(currentDownloads).find(
+                  (dlId) =>
+                    dependencyArchive(
+                      currentDownloads[dlId],
+                      dep.reference.gameId || gameId,
+                      api.getState(),
+                    ) && downloadHasReferenceTag(currentDownloads[dlId], tag),
                 );
                 if (foundId) {
                   log("info", "Resolved missing download id from referenceTag", {
@@ -7063,16 +7166,13 @@ class InstallManager {
             return Promise.reject(err);
           }
           if (err instanceof AlreadyDownloaded) {
-            if (err.downloadId !== undefined) {
-              return Promise.resolve(err.downloadId);
-            } else {
-              const downloadId = Object.keys(downloads).find(
-                (dlId) => downloads[dlId].localPath === err.fileName,
-              );
-              if (downloadId !== undefined) {
-                return Promise.resolve(downloadId);
-              }
-            }
+            const downloadId = findExistingArchive(
+              api.getState(),
+              sourceGame(dep),
+              err,
+              dependencyRequest(dep),
+            );
+            if (downloadId) return downloadId;
             return Promise.reject(
               new NotFound(`download for ${renderModReference(dep.reference)}`),
             );
@@ -7103,6 +7203,13 @@ class InstallManager {
             return Promise.reject(new UserCanceled(true));
           }
 
+          const source = dep.extra?.localPath ? gameId : dep.reference.gameId || gameId;
+          if (
+            !dependencyArchive(downloads[downloadId], source, api.getState()) &&
+            !(sourceGame(dep) === SITE_ID && getDownloadGames(downloads[downloadId])[0] === SITE_ID)
+          ) {
+            throw new ProcessCanceled("The download no longer belongs to this dependency");
+          }
           if (
             dep.reference.tag !== undefined &&
             !downloadHasReferenceTag(downloads[downloadId], dep.reference.tag)
@@ -7665,6 +7772,7 @@ class InstallManager {
       false,
       progress,
       this.addToPhaseStateCache(api, attempt),
+      gameId,
     )
       .then((dependencies: IDependency[]) => {
         if (attempt !== undefined && !this.isCurrentDependencyAttempt(attempt)) return;
@@ -7865,6 +7973,7 @@ class InstallManager {
       true,
       undefined,
       this.addToPhaseStateCache(api, attempt),
+      gameId,
     )
       .then((dependencies: Dependency[]) => {
         if (attempt !== undefined && !this.isCurrentDependencyAttempt(attempt)) return;
@@ -8063,14 +8172,26 @@ class InstallManager {
     if (download === undefined) {
       return Promise.reject(new NotFound(renderModReference(requirement)));
     }
+    const stillOwnsDownload = () => {
+      const row = api.getState().persistent.downloads.files[downloadId];
+      return (
+        row?.state === "finished" &&
+        row.localPath === download.localPath &&
+        row.startTime === download.startTime &&
+        _.isEqual(row.game, download.game) &&
+        row.fileMD5 === download.fileMD5 &&
+        row.size === download.size
+      );
+    };
     const ownsArchive = () =>
       isCurrentAttempt() &&
+      stillOwnsDownload() &&
       (bundledArchive === undefined ||
         (bundledArchive.downloadId === downloadId &&
           api.getState().persistent.downloads.files[downloadId] === bundledArchive.download &&
           downloadArchivePath(api.getState(), bundledArchive.download) ===
             bundledArchive.archivePath));
-    if (!ownsArchive()) throw new ProcessCanceled("The bundled archive download changed");
+    if (!ownsArchive()) throw new ProcessCanceled("The dependency archive changed");
     const downloadGame: string[] = getDownloadGames(download);
 
     // Handle race condition: downloads may still be in Nexus domain ID folder while
@@ -8101,7 +8222,7 @@ class InstallManager {
       }
     }
 
-    if (!ownsArchive()) throw new ProcessCanceled("The bundled archive download changed");
+    if (!ownsArchive()) throw new ProcessCanceled("The dependency archive changed");
     if (bundledArchive !== undefined && path.resolve(fullPath) !== bundledArchive.archivePath) {
       throw new ProcessCanceled("The bundled archive path changed");
     }
@@ -8128,7 +8249,7 @@ class InstallManager {
         false,
         sourceModId,
         requirement,
-        isCurrentAttempt,
+        bundledArchive ? isCurrentAttempt : () => isCurrentAttempt() && stillOwnsDownload(),
         bundledArchive,
       );
     });
@@ -8269,108 +8390,37 @@ class InstallManager {
     }
   }
 
-  /**
-   * Find any download that matches the given mod reference using all available methods
-   */
   private findDownloadForMod(
     reference: IModReference,
-    downloads: { [id: string]: IDownload },
+    state: IState,
+    gameId: string,
   ): string | null {
-    const relevantDownloads = Object.fromEntries(
-      Object.entries(downloads).filter(
-        ([dlId, dl]) => dl.state === "finished" && dl.game.includes(reference.gameId),
-      ),
-    );
-    // Try the primary lookup first
-    const downloadId = findDownloadByRef(reference, relevantDownloads);
-    if (downloadId) {
-      return downloadId;
-    }
-
-    // Try filename match
-    const targetFilename = reference?.logicalFileName;
-    if (targetFilename) {
-      const altDownloadId = Object.keys(relevantDownloads).find((dlId) => {
-        const download = relevantDownloads[dlId];
+    const target = reference.gameId || gameId;
+    if (!target) return null;
+    const finished = Object.fromEntries(
+      Object.entries(state.persistent.downloads.files).filter(([, dl]) => {
+        if (dl.state !== "finished" || !dependencyArchive(dl, target, state)) return false;
+        const repo = reference.repo;
+        if (!repo?.modId) return true;
+        const lookup = lookupFromDownload(dl);
+        if (lookup.modId != null && String(lookup.modId) !== String(repo.modId)) return false;
         return (
-          download.localPath &&
-          download.localPath.endsWith(targetFilename) &&
-          download.state === "finished"
+          !repo.fileId ||
+          isFuzzyVersion(reference.versionMatch) ||
+          lookup.fileId == null ||
+          String(lookup.fileId) === String(repo.fileId)
         );
-      });
-      if (altDownloadId) {
-        return altDownloadId;
-      }
-    }
-
-    // Try modId/fileId match
-    if (reference?.repo) {
-      const { modId, fileId } = reference.repo;
-      if (modId && fileId) {
-        const altDownloadId = Object.keys(relevantDownloads).find((dlId) => {
-          const download = relevantDownloads[dlId];
-          return (
-            download.modInfo?.nexus?.ids?.modId?.toString() === modId.toString() &&
-            download.modInfo?.nexus?.ids?.fileId?.toString() === fileId.toString() &&
-            download.state === "finished"
-          );
-        });
-        if (altDownloadId) {
-          return altDownloadId;
-        }
-      }
-
-      // Try modId only
-      if (modId) {
-        const altDownloadId = Object.keys(relevantDownloads).find((dlId) => {
-          const download = relevantDownloads[dlId];
-          return (
-            download.modInfo?.nexus?.ids?.modId?.toString() === modId.toString() &&
-            download.state === "finished"
-          );
-        });
-        if (altDownloadId) {
-          return altDownloadId;
-        }
-      }
-    }
-
-    // Try testRefByIdentifiers
-    if (reference) {
-      const altDownloadId = Object.keys(relevantDownloads).find((dlId) => {
-        const download = relevantDownloads[dlId];
-        if (download.state !== "finished") {
-          return false;
-        }
-
-        const nameSet = new Set<string>();
-        const fileIdsSet = new Set<string>();
-        fileIdsSet.add(download.modInfo?.nexus?.ids?.fileId?.toString?.());
-        nameSet.add(
-          download.localPath
-            ? path.basename(download.localPath, path.extname(download.localPath))
-            : undefined,
-        );
-        const identifiers = {
-          fileNames: Array.from(nameSet).filter((x) => x != null),
-          fileIds: Array.from(fileIdsSet).filter((x) => x != null),
-          gameId: download.modInfo?.nexus?.ids?.gameId || download.modInfo?.gameId,
-          modId: download.modInfo?.nexus?.ids?.modId,
-          fileId: download.modInfo?.nexus?.ids?.fileId,
-        };
-
-        if (identifiers.modId && identifiers.fileId && identifiers.gameId) {
-          return testRefByIdentifiers(identifiers, reference);
-        }
-
-        return false;
-      });
-      if (altDownloadId) {
-        return altDownloadId;
-      }
-    }
-
-    return null;
+      }),
+    );
+    const match = findDownloadByRef(reference, finished, state, target);
+    if (match) return match;
+    // A filename alone cannot identify a particular Nexus file.
+    if (reference.repo || !reference.logicalFileName) return null;
+    return (
+      Object.keys(finished).find((id) =>
+        finished[id].localPath?.endsWith(reference.logicalFileName),
+      ) ?? null
+    );
   }
 
   /**

@@ -280,9 +280,11 @@ it.each(scenarios)("starts one selected database: $name", async (scenario) => {
 
   try {
     await mkdir(defaultPath, { recursive: true });
-    await mkdir(path.join(appData, "Nyastra fixture"), { recursive: true });
     const startupFile = path.join(appData, "Nyastra fixture", "startup.json");
-    await writeFile(startupFile, "{}");
+    if (!isNew) {
+      await mkdir(path.dirname(startupFile), { recursive: true });
+      await writeFile(startupFile, "{}");
+    }
     await symlink(defaultPath, aliasPath);
     if (scenario.invalidDefault) {
       await writeFile(path.join(defaultPath, currentStatePath), invalidBytes);

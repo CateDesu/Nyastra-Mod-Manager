@@ -229,7 +229,7 @@ for (const mode of ["replace", "ask", "always", "never"] as const) {
     expect(await readFile(path.join(beforeRemoval, "payload.txt"), "utf8")).toBe(
       "replacement archive payload",
     );
-    if (mode === "always") expect(await readFile(h.dest)).toEqual(oldBytes);
+    expect(await readFile(h.dest)).toEqual(oldBytes);
     const removed = await new Promise<Error | null>((resolve) =>
       h.events.emit("remove-download", h.downloadId, resolve),
     );

@@ -27,6 +27,8 @@ import { markCollectionMemberSkipped } from "../../../util/collectionSkip";
 import Debouncer from "../../../util/Debouncer";
 import { getSafe, setSafe } from "../../../util/storeHelper";
 import { batchDispatch } from "../../../util/util";
+import { supportsDownload } from "../../download_management/util/metadataScope";
+import { SITE_ID } from "../../gamemode_management/constants";
 import { discoveryByGame } from "../../gamemode_management/selectors";
 import { getGame } from "../../gamemode_management/util/getGame";
 import { addModRule, setFileOverride, setModAttribute } from "../../mod_management/actions/mods";
@@ -186,7 +188,8 @@ class InstallDriver {
       this.awaitPatches(profileById(api.getState(), profileId)?.gameId),
     );
 
-    api.onAsync("will-install-mod", (_gameId: string, archiveId: string, _modId: string) => {
+    api.onAsync("will-install-mod", (gameId: string, archiveId: string, _modId: string) => {
+      if (gameId !== this.mGameId) return Bluebird.resolve();
       const state: IState = api.store.getState();
       const download = state.persistent.downloads.files[archiveId];
       if (download !== undefined) {
@@ -198,6 +201,7 @@ class InstallDriver {
     });
 
     api.events.on("did-install-mod", (gameId: string, archiveId: string, modId: string) => {
+      if (gameId !== this.mGameId) return;
       const state: IState = api.store.getState();
       const mod = getSafe(state.persistent.mods, [gameId, modId], undefined);
       const downloads = state.persistent.downloads.files;
@@ -228,18 +232,37 @@ class InstallDriver {
         const nameSet = new Set<string>();
         fileIdSet.add(mod?.attributes?.fileId?.toString());
         nameSet.add(downloads[archiveId]?.localPath);
+        const archive = downloads[archiveId];
+        const sources = archive?.game?.length
+          ? archive.game
+          : [attrs?.downloadGame].flat().filter(Boolean);
+        const source = sources[0];
         const identifiers = {
-          gameId,
+          gameId: source,
           modId: mod?.attributes?.modId,
           fileId: mod?.attributes?.fileId,
           fileIds: Array.from(fileIdSet).filter((id) => id !== undefined),
           fileNames: Array.from(nameSet).filter((n) => n !== undefined),
         };
-        dependent = this.mDependentMods.find(
-          (iter) =>
-            testModReference(mod, iter.reference) ||
-            testRefByIdentifiers(identifiers, iter.reference),
-        );
+        dependent = this.mDependentMods.find(({ reference }) => {
+          if (
+            reference.gameId &&
+            !source &&
+            reference.gameId !== SITE_ID &&
+            !supportsDownload(state, [reference.gameId], gameId)
+          )
+            return false;
+          if (reference.gameId && source && !supportsDownload(state, sources, reference.gameId))
+            return false;
+          return (
+            testModReference(mod, reference) ||
+            testRefByIdentifiers(
+              { ...identifiers, gameId: reference.gameId || source },
+              reference,
+              state,
+            )
+          );
+        });
       }
 
       if (mod !== undefined && dependent !== undefined) {
@@ -1041,7 +1064,13 @@ class InstallDriver {
     const downloads = state.persistent.downloads.files;
 
     // the session's per-rule mod info, keyed by rule id, reconstructed from reality
-    const sessionModInfo = reconstructSessionMods({ rules: required, mods, downloads });
+    const sessionModInfo = reconstructSessionMods({
+      rules: required,
+      mods,
+      downloads,
+      state,
+      gameId,
+    });
 
     // Members already present at start are never queued and emit no install event, so this is
     // where they get this collection's tag. Deliberately not marked installedAsDependency: the

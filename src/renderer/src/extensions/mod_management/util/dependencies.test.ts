@@ -8,13 +8,76 @@
  */
 import { describe, expect, vi } from "vitest";
 
-import { makeMod, makeReference, makeRule } from "../../../test-utils/builders";
+import {
+  makeMod,
+  makeReference,
+  makeRule,
+  makeDownload,
+  makeProfile,
+  makeGameStored,
+} from "../../../test-utils/builders";
 import { test } from "../../../test-utils/harnessTest";
 import { modRuleId } from "../../../util/collectionInstallSession";
 import type { IMod } from "../types/IMod";
-import gatherDependencies, { selectedOptionalRules } from "./dependencies";
+import gatherDependencies, {
+  selectedOptionalRules,
+  findDownloadByRef,
+  lookupFromDownload,
+} from "./dependencies";
 
 vi.mock("../../../util/log", () => ({ log: vi.fn() }));
+
+import testModReference, { testRefByIdentifiers } from "./testModReference";
+
+test("checks game before tags, file names, Nexus IDs and MD5 hints", () => {
+  const mod = makeDownload({
+    game: ["b"],
+    fileMD5: "abc",
+    state: "finished",
+    modInfo: { referenceTag: "tag", source: "nexus", nexus: { ids: { modId: 1, fileId: 2 } } },
+  });
+  const lookup = lookupFromDownload(mod);
+  for (const ref of [
+    { tag: "tag" },
+    { fileMD5: "abc" },
+    { repo: { repository: "nexus", modId: "1", fileId: "2" } },
+  ]) {
+    expect(testModReference(lookup, { ...ref, gameId: "a" })).toBe(false);
+    expect(testModReference({ ...lookup, game: ["b", "a"] }, { ...ref, gameId: "a" })).toBe(true);
+  }
+  expect(
+    testRefByIdentifiers(
+      { gameId: "b", fileNames: ["Main.zip"] },
+      { gameId: "a", logicalFileName: "Main.zip" },
+    ),
+  ).toBe(false);
+  const hint = { gameId: "a", md5Hint: "abc" };
+  const invalid = {
+    foreign: mod,
+    failed: makeDownload({ ...mod, game: ["a"], state: "failed" }),
+    collection: makeDownload({ ...mod, game: ["a"], modInfo: { collectionSlug: "pack" } }),
+  };
+  expect(findDownloadByRef(hint, invalid)).toBeUndefined();
+  expect(
+    findDownloadByRef(hint, { ...invalid, right: makeDownload({ ...mod, game: ["b", "a"] }) }),
+  ).toBe("right");
+});
+
+test("dependency gathering searches the requested game's installed mods", async ({ makeApi }) => {
+  const rule = makeRule({ type: "requires", reference: { gameId: "a", tag: "shared" } });
+  const h = makeApi({
+    activeProfileId: "p",
+    profiles: { p: makeProfile({ id: "p", gameId: "b" }) },
+    mods: { b: { wrong: makeMod({ id: "wrong", attributes: { referenceTag: "shared" } }) } },
+  });
+  h.api.lookupModReference = vi.fn().mockResolvedValue([]);
+  expect(
+    (await gatherDependencies([rule], h.api, false, undefined, undefined, "a"))[0].mod,
+  ).toBeUndefined();
+  expect(
+    (await gatherDependencies([rule], h.api, false, undefined, undefined, "b"))[0].mod?.id,
+  ).toBe("wrong");
+});
 
 describe("selectedOptionalRules", () => {
   test("returns only selected (non-ignored) optional members that are not yet installed", () => {
@@ -67,3 +130,22 @@ describe("gatherDependencies", () => {
     expect(sub?.sessionRuleId).toBeUndefined();
   });
 });
+
+for (const source of ["skyrimse", "skyrimspecialedition"]) {
+  test("gatherDependencies reuses " + source + " for VR", async ({ makeApi }) => {
+    const rule = makeRule({ type: "requires", reference: { gameId: "skyrimvr", fileMD5: "abc" } });
+    const h = makeApi({
+      knownGames: [
+        makeGameStored(),
+        makeGameStored({ id: "skyrimvr", details: { compatibleDownloads: ["skyrimse"] } }),
+      ],
+      downloads: { row: makeDownload({ game: [source], fileMD5: "abc", state: "finished" }) },
+    });
+    h.api.lookupModReference = vi.fn().mockResolvedValue([]);
+    h.api.lookupModMeta = vi.fn().mockResolvedValue([]);
+    expect(
+      (await gatherDependencies([rule], h.api, false, undefined, undefined, "skyrimvr"))[0]
+        .download,
+    ).toBe("row");
+  });
+}

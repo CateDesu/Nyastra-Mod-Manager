@@ -63,8 +63,9 @@ import { PageHeader } from "../../../views/components/Page/PageHeader";
 import { PageScroll } from "../../../views/components/Page/PageScroll";
 import MainPage from "../../../views/MainPage";
 import getDownloadGames from "../../download_management/util/getDownloadGames";
+import { importArchives } from "../../download_management/util/importArchives";
 import { getGame } from "../../gamemode_management/util/getGame";
-import { setModEnabled, setModsEnabled } from "../../profile_management/actions/profiles";
+import { setModsEnabled } from "../../profile_management/actions/profiles";
 import type { IProfileMod } from "../../profile_management/types/IProfile";
 import { removeMod, setModAttribute } from "../actions/mods";
 import { setShowModDropzone } from "../actions/settings";
@@ -162,7 +163,7 @@ interface IConnectedProps extends IModProps {
 
 interface IActionProps {
   onSetModAttribute: (gameMode: string, modId: string, attributeId: string, value: any) => void;
-  onSetModsEnabled: (profileId: string, modIds: string[], enabled: boolean) => void;
+
   onShowDialog: (
     type: DialogType,
     title: string,
@@ -197,7 +198,7 @@ const filterModernActions = (action: IActionDefinition) => !action.options?.isMo
  * displays the list of mods installed for the current game.
  *
  */
-class ModList extends ComponentEx<IProps, IComponentState> {
+export class ModList extends ComponentEx<IProps, IComponentState> {
   private modActions: ITableRowAction[];
   private modEnabledAttribute: ITableAttribute;
   private modNameAttribute: ITableAttribute;
@@ -1222,7 +1223,9 @@ class ModList extends ComponentEx<IProps, IComponentState> {
   private cycleModState(modId: string) {
     if (this.state.modsWithState[modId].state === "downloaded") {
       // cycle from "not installed" -> "disabled"
-      this.context.api.events.emit("start-install-download", modId);
+      this.context.api.events.emit("start-install-download", modId, {
+        profileId: this.props.profileId,
+      });
     } else {
       // enabled and disabled toggle to each other so the toggle
       // will never remove the mod
@@ -1231,12 +1234,7 @@ class ModList extends ComponentEx<IProps, IComponentState> {
     }
   }
 
-  private setModState(
-    profileId: string,
-    modId: string,
-    value: string,
-    onSetModEnabled: (modId: string, value: boolean) => void,
-  ): Promise<void> {
+  private setModState(profileId: string, modId: string, value: string): Promise<void> {
     const { gameMode } = this.props;
     const { modsWithState } = this.state;
     if (modsWithState[modId] === undefined) {
@@ -1276,12 +1274,17 @@ class ModList extends ComponentEx<IProps, IComponentState> {
       // selected "enabled" or "disabled" from "not installed" so first the mod
       // needs to be installed
       return new Promise((resolve) => {
-        this.context.api.events.emit("start-install-download", modId, false, (err, id) => {
-          if (err === null && value === "enabled") {
-            this.setModsEnabled([id], true);
-          }
-          resolve();
-        });
+        this.context.api.events.emit(
+          "start-install-download",
+          modId,
+          { profileId, allowAutoEnable: false },
+          (err, id) => {
+            if (err === null && id && value === "enabled") {
+              void setModsEnabled(this.context.api, profileId, [id], true);
+            }
+            resolve();
+          },
+        );
       });
     } else {
       // selected "enabled" or "disabled" from the other one
@@ -1305,9 +1308,7 @@ class ModList extends ComponentEx<IProps, IComponentState> {
     if (value === undefined) {
       this.cycleModState(mod.id);
     } else {
-      this.setModState(profileId, mod.id, value, (modId: string, enabled: boolean) =>
-        this.setModsEnabled([modId], enabled),
-      );
+      this.setModState(profileId, mod.id, value);
     }
   };
 
@@ -1354,25 +1355,23 @@ class ModList extends ComponentEx<IProps, IComponentState> {
   };
 
   private selectVersion = (evtKey) => {
-    const { gameMode, profileId } = this.props;
+    const { profileId } = this.props;
     const { modId, altId } = evtKey;
-
-    if (modId === altId) {
-      return;
-    }
-
-    this.setModsEnabled([modId], false).then(() => {
-      if (
-        this.state.modsWithState[altId] !== undefined &&
-        this.state.modsWithState[altId].state === "downloaded"
-      ) {
-        this.context.api.events.emit("start-install-download", altId, true, (err, id) => {
-          if (err === null) {
-            this.setModsEnabled([id], true);
-          }
-        });
+    if (modId === altId) return;
+    const { api } = this.context;
+    const downloaded = this.state.modsWithState[altId]?.state === "downloaded";
+    setModsEnabled(api, profileId, [modId], false).then(() => {
+      if (downloaded) {
+        api.events.emit(
+          "start-install-download",
+          altId,
+          { profileId, allowAutoEnable: false },
+          (err, id) => {
+            if (!err && id) void setModsEnabled(api, profileId, [id], true);
+          },
+        );
       } else {
-        this.setModsEnabled([altId], true);
+        void setModsEnabled(api, profileId, [altId], true);
       }
     });
   };
@@ -1424,13 +1423,18 @@ class ModList extends ComponentEx<IProps, IComponentState> {
     return setModsEnabled(this.context.api, profileId, modIds, enabled);
   }
 
-  private installIfNecessary(modId: string): Promise<string> {
+  private installIfNecessary(modId: string, profileId: string): Promise<string> {
     const { modsWithState } = this.state;
 
     if (modsWithState[modId]?.state === "downloaded") {
       return Promise.resolve(
         toPromise<string>((cb) =>
-          this.context.api.events.emit("start-install-download", modId, false, cb),
+          this.context.api.events.emit(
+            "start-install-download",
+            modId,
+            { profileId, allowAutoEnable: false },
+            cb,
+          ),
         ),
       );
     } else {
@@ -1439,7 +1443,8 @@ class ModList extends ComponentEx<IProps, IComponentState> {
   }
 
   private enableSelected = (modIds: string[]) => {
-    const { mods, modState } = this.props;
+    const { mods, modState, profileId } = this.props;
+    const { modsWithState } = this.state;
 
     const filtered = modIds.filter(
       (modId) => mods[modId] === undefined || modState[modId]?.enabled !== true,
@@ -1447,18 +1452,20 @@ class ModList extends ComponentEx<IProps, IComponentState> {
 
     return Promise.all(
       filtered.map((modId) =>
-        this.installIfNecessary(modId).catch((err) => {
+        this.installIfNecessary(modId, profileId).catch((err) => {
           if (err instanceof UserCanceled || err instanceof ProcessCanceled) {
             return;
           }
-          const message = modName(this.state.modsWithState[modId]);
+          const message = modName(modsWithState[modId]);
           this.context.api.showErrorNotification("Failed to install mod", err, {
             allowReport: false,
             message,
           });
         }),
       ),
-    ).then((updatedModIds: string[]) => this.setModsEnabled(updatedModIds, true));
+    ).then((updatedModIds: string[]) =>
+      setModsEnabled(this.context.api, profileId, updatedModIds.filter(Boolean), true),
+    );
   };
 
   // The new table's switches, through the same paths as the legacy table's.
@@ -1685,8 +1692,9 @@ class ModList extends ComponentEx<IProps, IComponentState> {
   };
 
   private install = (archiveIds: string | string[]) => {
+    const { profileId, autoInstall } = this.props;
     if (Array.isArray(archiveIds)) {
-      withBatchContext("install-mod", archiveIds, () => {
+      return withBatchContext("install-mod", archiveIds, () => {
         return Promise.all(
           archiveIds.map(async (archiveId) => {
             return toPromise<string>((cb) =>
@@ -1695,31 +1703,36 @@ class ModList extends ComponentEx<IProps, IComponentState> {
                 archiveId,
                 {
                   allowAutoEnable: false,
+                  profileId,
                 },
                 cb,
               ),
             ).catch((err) => {
-              if (err instanceof UserCanceled) {
-                return Promise.resolve(null);
+              if (!(err instanceof UserCanceled || err instanceof ProcessCanceled)) {
+                this.context.api.showErrorNotification("Failed to install mod", err, {
+                  allowReport: false,
+                });
               }
+              return null;
             });
           }),
         ).then((modIds: string[]) => {
-          const filtered = modIds.filter((modId) => modId !== null);
-          if (this.props.autoInstall && filtered.length > 0) {
-            this.props.onSetModsEnabled(this.props.profileId, filtered, true);
+          const filtered = modIds.filter(Boolean);
+          if (autoInstall && filtered.length > 0) {
+            return setModsEnabled(this.context.api, profileId, filtered, true);
           }
           return Promise.resolve();
         });
       });
     } else {
-      this.context.api.events.emit("start-install-download", archiveIds);
+      this.context.api.events.emit("start-install-download", archiveIds, { profileId });
     }
   };
 
   private installAsIs = (archiveIds: string | string[]) => {
     const options: IInstallOptions = {
       forceInstaller: "fallback",
+      profileId: this.props.profileId,
     };
     if (Array.isArray(archiveIds)) {
       archiveIds.forEach((archiveId) =>
@@ -1731,7 +1744,7 @@ class ModList extends ComponentEx<IProps, IComponentState> {
   };
 
   private reinstall = (modIds: string | string[]) => {
-    const { gameMode, mods, modState } = this.props;
+    const { gameMode, mods, modState, profileId } = this.props;
     if (Array.isArray(modIds)) {
       const validIds = modIds.filter((modId) => mods[modId] !== undefined);
       const installTimes = validIds.reduce((prev, modId) => {
@@ -1758,7 +1771,7 @@ class ModList extends ComponentEx<IProps, IComponentState> {
                 this.context.api.events.emit(
                   "start-install-download",
                   mods[modId].archiveId,
-                  installOpts,
+                  { ...installOpts, profileId },
                   cb,
                 ),
               ).catch((err) => {
@@ -1772,12 +1785,12 @@ class ModList extends ComponentEx<IProps, IComponentState> {
               });
             }),
           ).then(() => {
-            const newMods = this.props.mods;
+            const newMods = this.context.api.getState().persistent.mods[gameMode] ?? {};
             const enabled = validIds
               .filter((id) => getSafe(modState, [id, "enabled"], false))
               .filter((id) => installTimes?.[id] !== newMods[id]?.attributes?.installTime);
             if (enabled.length > 0) {
-              this.context.api.events.emit("mods-enabled", enabled, true, gameMode);
+              this.context.api.events.emit("mods-enabled", enabled, true, gameMode, { profileId });
             }
           });
         },
@@ -1787,13 +1800,13 @@ class ModList extends ComponentEx<IProps, IComponentState> {
       this.context.api.events.emit(
         "start-install-download",
         mods[modIds].archiveId,
-        { choices, allowAutoEnable: false },
+        { choices, allowAutoEnable: false, profileId },
         (err) => {
           if (err === null) {
             if (modState[modIds].enabled) {
               // reinstalling an enabled mod automatically enables the new one so we also need
               // to trigger this event
-              this.context.api.events.emit("mods-enabled", [modIds], true, gameMode);
+              this.context.api.events.emit("mods-enabled", [modIds], true, gameMode, { profileId });
             }
           }
         },
@@ -1849,13 +1862,7 @@ class ModList extends ComponentEx<IProps, IComponentState> {
     }
 
     if (archives.length > 0) {
-      this.context.api.events.emit("import-downloads", archives, (dlIds: string[]) => {
-        if (autoInstall) {
-          dlIds.forEach((dlId) => {
-            this.context.api.events.emit("start-install-download", dlId);
-          });
-        }
-      });
+      importArchives(this.context.api, archives, autoInstall);
     }
 
     if (nonArchives.length > 0) {
@@ -1911,12 +1918,6 @@ function mapDispatchToProps(dispatch: ThunkDispatch<any, null, Redux.Action>): I
   return {
     onSetModAttribute: (gameMode: string, modId: string, attributeId: string, value: any) => {
       dispatch(setModAttribute(gameMode, modId, attributeId, value));
-    },
-    onSetModsEnabled: (profileId: string, modIds: string[], enabled: boolean) => {
-      batchDispatch(
-        dispatch,
-        modIds.map((modId) => setModEnabled(profileId, modId, enabled)),
-      );
     },
     onShowDialog: (type, title, content, actions) =>
       // showDialog thunk returns Bluebird — see comment in notifications.ts

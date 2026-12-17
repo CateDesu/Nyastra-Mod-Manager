@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { access, mkdir, open, rename, rmdir, stat } from "node:fs/promises";
+import { mkdir, open, rename, rmdir, stat } from "node:fs/promises";
 import * as path from "node:path";
 
-import { unknownToError } from "@vortex/shared";
+import { getErrorCode, unknownToError } from "@vortex/shared";
 import {
   AlreadyDownloaded,
   deserializeVortexError,
@@ -61,11 +61,17 @@ import {
   normalizeDownloadFileName,
   TEMP_DOWNLOAD_PREFIX,
 } from "./extensions/download_management/util/downloadNames";
+import { canReuseArchive } from "./extensions/download_management/util/findArchive";
+import { supportsDownload } from "./extensions/download_management/util/metadataScope";
+import { hasUpdateWaiter } from "./extensions/download_management/util/updateInstall";
 import { knownGames } from "./extensions/gamemode_management/selectors";
 import type { IGameStored } from "./extensions/gamemode_management/types/IGameStored";
 import { nxmUrlFromDownload } from "./extensions/nexus_integration/NXMUrl";
 import { nexusIdsFromDownloadId } from "./extensions/nexus_integration/selectors";
-import { convertGameIdReverse } from "./extensions/nexus_integration/util/convertGameId";
+import {
+  convertGameIdReverse,
+  convertNXMIdReverse,
+} from "./extensions/nexus_integration/util/convertGameId";
 import { activeGameId } from "./extensions/profile_management/selectors";
 import { log } from "./logging";
 import type { IExtensionApi } from "./types/IExtensionContext";
@@ -118,11 +124,11 @@ function toInternalGameId(api: IExtensionApi, gameId: string | undefined): strin
 export function expandCompatibleGameIds(
   games: IGameStored[],
   gameId: string | undefined,
+  allowSharedPage = true,
 ): Array<string | undefined> {
+  if (!gameId) return [gameId];
   const compatible = games
-    .filter((game) =>
-      ((game.details?.compatibleDownloads as string[] | undefined) ?? []).includes(gameId),
-    )
+    .filter((game) => supportsDownload(games, [gameId], game.id, allowSharedPage))
     .map((game) => game.id);
   return Array.from(new Set([gameId, ...compatible]));
 }
@@ -155,7 +161,7 @@ type StoredDownloadInfo = {
 type ActiveDownload = {
   callback?: (err: Error | null, id?: string) => void;
   fileNameHint?: string;
-  replaceExistingName?: string;
+  replacement?: { name: string; dev: number; ino: number; ctimeMs: number };
   allowInstall?: boolean;
   lastBytesReceived: number;
   lastProgressDispatch: number;
@@ -223,6 +229,7 @@ export class IPCDownloadAdapter {
         log("warn", "failed to parse 'start-download' args", {
           error: parsed.error,
         });
+        if (typeof args[3] === "function") args[3](new Error("Invalid start-download arguments"));
         return;
       }
 
@@ -517,8 +524,21 @@ export class IPCDownloadAdapter {
         let finalName = normalizeDownloadFileName(requestedName);
         if (!(await stat(tempPath)).isFile()) throw new Error("Downloaded archive is not a file");
         if (path.join(dlPath, finalName) !== tempPath) {
-          if (finalName === activeDownload?.replaceExistingName) {
-            await rename(tempPath, path.join(dlPath, finalName));
+          const replacement = activeDownload?.replacement;
+          const destination = path.join(dlPath, finalName);
+          const previous =
+            finalName === replacement?.name
+              ? await stat(destination).catch(() => undefined)
+              : undefined;
+          if (
+            previous &&
+            previous.ino === replacement.ino &&
+            previous.dev === replacement.dev &&
+            previous.ctimeMs === replacement.ctimeMs &&
+            (await archiveOwners(this.#api, downloadId, await physicalArchivePath(destination)))
+              .length === 0
+          ) {
+            await rename(tempPath, destination);
           } else {
             finalName = await moveDownloadToFreeName(tempPath, dlPath, finalName);
           }
@@ -566,14 +586,17 @@ export class IPCDownloadAdapter {
 
     const allowInstall = activeDownload?.allowInstall;
 
+    const finished = this.#api.getState().persistent.downloads.files[downloadId];
     const autoInstall =
-      reduxState.settings.automation?.install || download?.modInfo?.["startedAsUpdate"] === true;
+      reduxState.settings.automation?.install || finished?.modInfo?.startedAsUpdate === true;
 
     // Trigger auto-install respecting the per-download allowInstall override.
     // "force" (stored as true) → always install; false → never; undefined → automation setting.
     const shouldInstall = allowInstall || (allowInstall !== false && autoInstall);
-    if (shouldInstall) {
-      this.#api.events.emit("start-install-download", downloadId);
+    if (shouldInstall && !hasUpdateWaiter(this.#api.store, downloadId)) {
+      const profileId = finished?.modInfo?.updateProfileId;
+      if (profileId) this.#api.events.emit("start-install-download", downloadId, { profileId });
+      else this.#api.events.emit("start-install-download", downloadId);
     }
   }
 
@@ -583,7 +606,7 @@ export class IPCDownloadAdapter {
     fileName?: string,
     callback?: (err: Error | null, id?: string) => void,
     redownload?: "never" | "ask" | "replace" | "always",
-    options?: { allowInstall?: boolean | "force" },
+    options?: { allowInstall?: boolean | "force"; compatibleGames?: string[] },
   ): Promise<void> {
     // TODO: decide how to handle multiple URL inputs
     const rawUrl = rawUrls[0];
@@ -600,62 +623,75 @@ export class IPCDownloadAdapter {
 
     if (fileName !== undefined) fileName = normalizeDownloadFileName(fileName);
     const encodedUrl = parseEncodedUrl(rawUrl.toString());
+    if (modInfo.game == null && encodedUrl.url.protocol === "nxm:") {
+      modInfo.game = convertNXMIdReverse(knownGames(this.#api.getState()), encodedUrl.url.hostname);
+    }
 
     await withArchiveAdmission(this.#api, async () => {
-      const { state, dlPath, gameIds } = await this.#resolveDownloadTarget(modInfo);
-      let replaceExisting = redownload === "replace";
-
-      // Check for an existing file using the caller-supplied name before queuing.
-      // We can only do this when a name is provided; temp-named downloads are always new.
+      const { dlPath, gameIds } = await this.#resolveDownloadTarget(
+        modInfo,
+        encodedUrl.url.protocol === "nxm:",
+      );
+      for (const id of options?.compatibleGames ?? []) {
+        if (!gameIds.includes(id)) gameIds.push(id);
+      }
+      let replacement: ActiveDownload["replacement"];
       if (fileName !== undefined && redownload !== "always") {
         const namedDest = path.join(dlPath, fileName);
-        const fileExists = await access(namedDest).then(
-          () => true,
-          () => false,
-        );
-        if (fileExists && redownload !== "replace") {
-          let useExisting = true;
-          if (redownload === "ask") {
-            const result = await this.#api.showDialog?.(
-              "question",
-              "File already downloaded",
-              { text: `"${fileName}" is already on disk. Download again?` },
-              [{ label: "Use existing" }, { label: "Re-download" }],
-            );
-            useExisting = result?.action !== "Re-download";
-            replaceExisting = !useExisting;
-          }
-          if (useExisting) {
-            const downloads = state.persistent.downloads.files;
-            let existingId = Object.keys(downloads).find(
-              (id) =>
-                downloads[id].localPath === fileName &&
-                downloadPathForGame(
-                  state,
-                  toInternalGameId(this.#api, downloads[id].game?.[0] ?? activeGameId(state)),
-                ) === dlPath,
-            );
-            const gameId = gameIds[0];
-            if (existingId === undefined && gameId !== undefined) {
-              // A file no record tracks (dropped in manually, or its record was lost) is adopted
-              // the same way the download-folder scan adopts unknown archives, so the caller
-              // receives a usable download id. Adoption needs a game id: ADD_LOCAL_DOWNLOAD's
-              // sanity check blocks a record without one.
-              const { size } = await stat(namedDest);
-              existingId = randomUUID();
-              this.#api.store.dispatch(addLocalDownload(existingId, gameId, fileName, size));
+        const previous = await stat(namedDest).catch((err) => {
+          if (getErrorCode(err) !== "ENOENT") throw err;
+          return undefined;
+        });
+        if (previous?.isFile()) {
+          const current = this.#api.getState();
+          const owners = Object.entries(current.persistent.downloads.files).filter(
+            ([, row]) =>
+              row.localPath === fileName && downloadArchivePath(current, row) === namedDest,
+          );
+          const [existingId, existing] = owners[0] ?? [];
+          // Never offer an unrelated archive as the requested Nexus file.
+          if (owners.length <= 1 && canReuseArchive(existing, modInfo, encodedUrl.url.href)) {
+            let replace = redownload === "replace";
+            if (redownload === "ask") {
+              const result = await this.#api.showDialog?.(
+                "question",
+                "File already downloaded",
+                { text: `"${fileName}" is already on disk. Download again?` },
+                [{ label: "Use existing" }, { label: "Re-download" }],
+              );
+              replace = result?.action === "Re-download";
+            }
+            if (replace) {
+              if (!existing)
+                replacement = {
+                  name: fileName,
+                  dev: previous.dev,
+                  ino: previous.ino,
+                  ctimeMs: previous.ctimeMs,
+                };
+            } else if (
+              existing &&
+              this.#api.getState().persistent.downloads.files[existingId] === existing
+            ) {
+              callback?.(new AlreadyDownloaded(fileName, existingId));
+              return;
+            } else if (
+              !existing &&
+              gameIds[0] !== undefined &&
+              !(await archiveOwners(this.#api, undefined, await physicalArchivePath(namedDest)))
+                .length
+            ) {
+              const id = randomUUID();
+              this.#api.store.dispatch(addLocalDownload(id, gameIds[0], fileName, previous.size));
               this.#api.store.dispatch(
                 setCompatibleGames(
-                  existingId,
+                  id,
                   gameIds.filter((game): game is string => game !== undefined),
                 ),
               );
-            }
-            if (existingId !== undefined) {
-              callback?.(new AlreadyDownloaded(fileName, existingId));
+              callback?.(new AlreadyDownloaded(fileName, id));
               return;
             }
-            // untracked file with no game to record it under: fall through to a fresh download
           }
         }
       }
@@ -688,7 +724,7 @@ export class IPCDownloadAdapter {
         this.#activeDownloads.set(downloadId, {
           callback,
           fileNameHint: fileName,
-          replaceExistingName: replaceExisting ? fileName : undefined,
+          replacement,
           allowInstall,
           lastBytesReceived: 0,
           lastProgressDispatch: 0,
@@ -738,11 +774,16 @@ export class IPCDownloadAdapter {
   // download path and the browser-adoption path.
   async #resolveDownloadTarget(
     modInfo: ModInfo,
+    nxm = false,
   ): Promise<{ state: IState; dlPath: string; gameIds: Array<string | undefined> }> {
     const state = this.#api.getState();
     const gameId = toInternalGameId(this.#api, modInfo.game ?? activeGameId(state));
     const dlPath = downloadPathForGame(state, gameId);
-    const gameIds = expandCompatibleGameIds(knownGames(state), gameId);
+    const gameIds = expandCompatibleGameIds(
+      knownGames(state),
+      gameId,
+      nxm || modInfo["source"] === "nexus" || modInfo["nexus"] != null,
+    );
     await mkdir(dlPath, { recursive: true });
     return { state, dlPath, gameIds };
   }
@@ -1397,12 +1438,22 @@ export class IPCDownloadAdapter {
   }
 }
 
+const gameSchema = z.string().min(1);
 const modInfoSchema = z
   .looseObject({
-    game: z.string().optional(),
-    name: z.string().optional(),
+    game: z
+      .union([
+        gameSchema,
+        z
+          .array(gameSchema)
+          .min(1)
+          .transform((ids) => ids[0]),
+      ])
+      .nullish(),
+    name: z.string().optional().catch(undefined),
   })
-  .catch({ game: undefined, name: undefined });
+  .nullish()
+  .transform((info) => info ?? { game: undefined, name: undefined });
 
 type ModInfo = z.infer<typeof modInfoSchema>;
 
@@ -1415,12 +1466,16 @@ const startDownloadArgsSchema = z
   .tuple([
     z.array(urlStringSchema),
     modInfoSchema,
-    z.string().optional(),
+    z
+      .string()
+      .nullish()
+      .transform((name) => name ?? undefined),
     z.function({ input: [z.unknown().nullable(), z.string().optional()] }).optional(),
     z.enum(["never", "ask", "replace", "always"]).optional(),
     z
       .object({
         allowInstall: z.union([z.boolean(), z.literal("force")]).optional(),
+        compatibleGames: z.array(gameSchema).optional(),
       })
       .optional(),
   ])

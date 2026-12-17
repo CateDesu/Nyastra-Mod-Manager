@@ -73,6 +73,8 @@ export async function downloadFileRequirement(
   const internalGameId = convertGameIdReverse(knownGames(api.getState()), domain) || domain;
   const nxmUrl = `nxm://${domain}/mods/${mod.id}/files/${file.id}`;
 
+  const profile = activeProfile(api.getState());
+  if (!profile || profile.pendingRemove) return false;
   try {
     await trackedInstall(
       api,
@@ -98,12 +100,12 @@ export async function downloadFileRequirement(
           api.events.emit(
             "start-install-download",
             dlId,
-            { allowAutoEnable: true },
+            { allowAutoEnable: false, profileId: profile.id },
             (err: Error | null, res: string) => (err ? reject(err) : resolve(res)),
           ),
         );
 
-        await activateInstalledVersion(api, modId, enabledFile);
+        await activateInstalledVersion(api, profile, modId, enabledFile);
       },
     );
 
@@ -124,14 +126,11 @@ export async function downloadFileRequirement(
  */
 function activateInstalledVersion(
   api: IExtensionApi,
+  profile: NonNullable<ReturnType<typeof activeProfile>>,
   modId: string,
   wrong?: IInstalledFile,
 ): Promise<void> {
-  const profile = activeProfile(api.getState());
-  if (!profile) {
-    log("warn", "cannot activate installed version: no active profile", { modId });
-    return Promise.resolve();
-  }
+  if (!modId) throw new Error("The requirement was not installed");
   // The install may have replaced the wrong version, or reused its mod entry, leaving
   // nothing to disable.
   const mods = api.getState().persistent.mods[profile.gameId] ?? {};
@@ -157,6 +156,8 @@ export async function installDownloadedFile(
   identity?: IssueAnalyticsIdentity,
   enabledFile?: IInstalledFile,
 ): Promise<boolean> {
+  const profile = activeProfile(api.getState());
+  if (!profile || profile.pendingRemove) return false;
   try {
     await trackedInstall(
       api,
@@ -170,12 +171,12 @@ export async function installDownloadedFile(
           api.events.emit(
             "start-install-download",
             file.downloadId,
-            { allowAutoEnable: true },
+            { allowAutoEnable: false, profileId: profile.id },
             (err: Error | null, res: string) => (err ? reject(err) : resolve(res)),
           ),
         );
 
-        await activateInstalledVersion(api, modId, enabledFile);
+        await activateInstalledVersion(api, profile, modId, enabledFile);
       },
     );
 

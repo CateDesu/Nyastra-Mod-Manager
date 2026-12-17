@@ -1,4 +1,5 @@
 import { updateModStatus } from "../actions/collectionInstallTracking";
+import { supportsDownload } from "../extensions/download_management/util/metadataScope";
 import { addModRule } from "../extensions/mod_management/actions/mods";
 import type { IModReference } from "../extensions/mod_management/types/IMod";
 import { isFuzzyVersion } from "../extensions/mod_management/util/isFuzzyVersion";
@@ -9,6 +10,7 @@ import {
 } from "../extensions/mod_management/util/testModReference";
 import { log } from "../logging";
 import type { IExtensionApi } from "../types/IExtensionContext";
+import type { IState } from "../types/IState";
 import { modRuleId } from "./collectionInstallSession";
 import { getCollectionActiveSession } from "./collectionInstallSessionSelectors";
 import { batchDispatch } from "./util";
@@ -78,11 +80,20 @@ function matchesReference(reference: IModReference, ruleRef: IModReference): boo
   return false;
 }
 
-function matchesSkip(skip: ICollectionSkip, ref: IModReference): boolean {
+function matchesSkip(state: IState, skip: ICollectionSkip, ref: IModReference): boolean {
   if ("reference" in skip) {
     return matchesReference(skip.reference, ref);
   }
-  return testRefByIdentifiers(skip.identifiers, ref) || fuzzyChainMatch(skip.identifiers, ref);
+  const source = ref.repo?.gameId || ref.gameId;
+  if (
+    source &&
+    skip.identifiers.gameId &&
+    !supportsDownload(state, [skip.identifiers.gameId], source)
+  )
+    return false;
+  return (
+    testRefByIdentifiers(skip.identifiers, ref, state) || fuzzyChainMatch(skip.identifiers, ref)
+  );
 }
 
 /**
@@ -118,7 +129,7 @@ export function markCollectionMemberSkipped(api: IExtensionApi, skip: ICollectio
   // is matched on its own snapshot rather than on the live rule.
   const [sessionRuleId] =
     Object.entries(session.mods).find(([, info]) =>
-      info.rule?.reference != null ? matchesSkip(skip, info.rule.reference) : false,
+      info.rule?.reference != null ? matchesSkip(state, skip, info.rule.reference) : false,
     ) ?? [];
 
   // The fallback scan relies on members having distinct identities; if two share the matched
@@ -127,7 +138,7 @@ export function markCollectionMemberSkipped(api: IExtensionApi, skip: ICollectio
   const rule =
     (sessionRuleId !== undefined
       ? rules.find((iter) => modRuleId(iter) === sessionRuleId)
-      : undefined) ?? rules.find((iter) => matchesSkip(skip, iter.reference));
+      : undefined) ?? rules.find((iter) => matchesSkip(state, skip, iter.reference));
   // Only a rule the session tracks can be settled. A live rule it never saw (the collection
   // gained it after the install started) still carries the decision durably.
   const liveRuleId = rule !== undefined ? modRuleId(rule) : undefined;

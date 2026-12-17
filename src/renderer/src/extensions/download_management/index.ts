@@ -1,6 +1,16 @@
 import { spawn } from "child_process";
 import type { Stats } from "node:fs";
-import { copyFile, link, lstat, mkdtemp, realpath, rename, rm, stat } from "node:fs/promises";
+import {
+  copyFile,
+  link,
+  lstat,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rename,
+  rm,
+  stat,
+} from "node:fs/promises";
 import * as path from "path";
 
 import { mdiDownload } from "@mdi/js";
@@ -40,6 +50,7 @@ import { knownGames } from "../../util/selectors";
 import { getSafe } from "../../util/storeHelper";
 import { cleanFailedStagingTransfer } from "../../util/transferPath";
 import { batchDispatch, toPromise, truthy } from "../../util/util";
+import metaLookupMatch from "../mod_management/util/metaLookupMatch";
 import { convertGameIdReverse } from "../nexus_integration/util/convertGameId";
 import {
   addLocalDownload,
@@ -69,6 +80,8 @@ import { isTempDownloadName, TEMP_DOWNLOAD_PREFIX } from "./util/downloadNames";
 import extendAPI from "./util/extendApi";
 import getDownloadGames from "./util/getDownloadGames";
 import getDownloadPath from "./util/getDownloadPath";
+import { importArchives } from "./util/importArchives";
+import { downloadDomains, scopeToDomains } from "./util/metadataScope";
 import { finalizeDownload } from "./util/postprocessDownload";
 import queryInfo from "./util/queryDLInfo";
 import { refreshDownloads } from "./util/refreshDownloads";
@@ -896,9 +909,14 @@ function importDirectory(
 }
 
 function genImportDownloadsHandler(api: IExtensionApi) {
-  return (downloadPaths: string[], cb?: (dlIds: string[]) => void, silent?: boolean) => {
+  return (
+    downloadPaths: string[],
+    cb?: (dlIds: string[]) => void,
+    silent?: boolean,
+    targetGameId?: string,
+  ) => {
     const state = api.getState();
-    const gameMode = selectors.activeGameId(state);
+    const gameMode = targetGameId ?? selectors.activeGameId(state);
 
     if (gameMode === undefined) {
       log("warn", "can't import download(s) when no game is active", downloadPaths);
@@ -913,6 +931,7 @@ function genImportDownloadsHandler(api: IExtensionApi) {
       let destination = path.join(downloadPath, fileName);
       return fs
         .statAsync(dlPath)
+        .tap(() => (targetGameId ? mkdir(downloadPath, { recursive: true }) : undefined))
         .then((stats: fs.Stats) => {
           if (stats.isDirectory()) {
             destination += ".7z";
@@ -1202,11 +1221,7 @@ function processCommandline(api: IExtensionApi) {
 
   const arcPath = commandLine.installArchive;
   if (typeof arcPath === "string" && path.isAbsolute(arcPath)) {
-    api.events.emit("import-downloads", [arcPath], (dlIds: string[]) => {
-      dlIds.forEach((dlId) => {
-        api.events.emit("start-install-download", dlId);
-      });
-    });
+    importArchives(api, [arcPath]);
   }
 }
 
@@ -1437,16 +1452,26 @@ function init(context: IExtensionContext): boolean {
             });
             return PromiseBB.resolve();
           }
-          context.api
+          return context.api
             .lookupModMeta({
               filePath: path.join(downloadPath, cur[dlId].localPath),
               gameId: convertGameIdReverse(knownGames(context.api.getState()), cur[dlId].game[0]),
             })
             .then((result) => {
-              if (result.length > 0) {
-                const info = result[0].value;
-                store.dispatch(setDownloadModInfo(dlId, "meta", info));
-              }
+              const current = context.api.getState();
+              const row = current.persistent.downloads.files[dlId];
+              if (
+                row !== cur[dlId] ||
+                selectors.downloadPathForGame(current, gameId) !== downloadPath
+              )
+                return;
+              const matches = scopeToDomains(
+                result,
+                downloadDomains(current, getDownloadGames(row)),
+                current,
+              );
+              const match = metaLookupMatch(matches, row.localPath, gameId);
+              if (match) store.dispatch(setDownloadModInfo(dlId, "meta", match.value));
             })
             .catch((err) => {
               log("warn", "failed to look up mod info", err);

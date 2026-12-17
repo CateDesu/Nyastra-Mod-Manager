@@ -41,7 +41,8 @@ import { calcDuration, showError } from "../../util/message";
 import opn from "../../util/opn";
 import {
   activeGameId,
-  currentGame,
+  activeProfile,
+  lastActiveProfileForGame,
   downloadPathForGame,
   gameById,
   knownGames,
@@ -49,6 +50,10 @@ import {
 import { getSafe } from "../../util/storeHelper";
 import { batchDispatch, truthy } from "../../util/util";
 import { resolveCategoryName } from "../category_management";
+import { findArchive, findExistingArchive } from "../download_management/util/findArchive";
+import getDownloadGames from "../download_management/util/getDownloadGames";
+import { metadataGame, supportsDownload } from "../download_management/util/metadataScope";
+import { waitForUpdate } from "../download_management/util/updateInstall";
 import { SITE_ID } from "../gamemode_management/constants";
 import type { IGameStoredExt } from "../gamemode_management/types/IGameStored";
 import { setUpdatingMods } from "../mod_management/actions/session";
@@ -75,7 +80,7 @@ import {
   updateToken,
 } from "./util";
 import { findLatestUpdate, retrieveModInfo } from "./util/checkModsVersion";
-import { nexusGameId, convertGameIdReverse } from "./util/convertGameId";
+import { nexusGameId } from "./util/convertGameId";
 import {
   FULL_COLLECTION_INFO,
   FULL_REVISION_INFO,
@@ -87,7 +92,6 @@ import type { SubmitCollectionOptions } from "./util_v3/submitCollectionV3";
 import { submitCollectionV3 } from "./util_v3/submitCollectionV3";
 
 export function onChangeDownloads(api: IExtensionApi, nexus: Nexus) {
-  const state: IState = api.store.getState();
   // Cache for mod/file info to avoid duplicate API calls
   const infoCache = new Map<string, any>();
   const IDS_PATH = ["modInfo", "nexus", "ids"];
@@ -112,7 +116,12 @@ export function onChangeDownloads(api: IExtensionApi, nexus: Nexus) {
         const oldModId = getSafe(oldDownload, [...IDS_PATH, "modId"], undefined);
         const oldFileId = getSafe(oldDownload, [...IDS_PATH, "fileId"], undefined);
 
-        return newModId !== oldModId || newFileId !== oldFileId;
+        return (
+          newModId !== oldModId ||
+          newFileId !== oldFileId ||
+          getDownloadGames(newDownload)[0] !== getDownloadGames(oldDownload)[0] ||
+          newDownload.modInfo?.nexus?.ids?.gameId !== oldDownload.modInfo?.nexus?.ids?.gameId
+        );
       });
 
       if (changedDownloadIds.length === 0) {
@@ -130,15 +139,10 @@ export function onChangeDownloads(api: IExtensionApi, nexus: Nexus) {
             return Bluebird.resolve();
           }
 
-          const rawGame =
-            Array.isArray(download.game) && download.game.length > 0
-              ? download.game[0]
-              : activeGameId(api.store.getState());
-          // Ensure we use the internal game id for lookups and domain conversion
-          const metaGameId = rawGame
-            ? convertGameIdReverse(knownGames(api.store.getState()), rawGame) || rawGame
-            : rawGame;
-
+          const state = api.store.getState();
+          const rawGame = download.modInfo?.nexus?.ids?.gameId ?? getDownloadGames(download)[0];
+          if (!rawGame) return Bluebird.resolve();
+          const metaGameId = metadataGame(state, rawGame);
           const gameDomain = nexusGameId(gameById(state, metaGameId), metaGameId);
 
           // Create cache keys for deduplication
@@ -182,6 +186,14 @@ export function onChangeDownloads(api: IExtensionApi, nexus: Nexus) {
 
           return Bluebird.all([modInfoBluebird, fileInfoBluebird])
             .then(([modInfo, fileInfo]) => {
+              const live = api.store.getState().persistent.downloads.files[dlId];
+              if (
+                !live ||
+                live.modInfo?.nexus?.ids?.modId !== modId ||
+                live.modInfo?.nexus?.ids?.fileId !== fileId ||
+                (live.modInfo?.nexus?.ids?.gameId ?? getDownloadGames(live)[0]) !== rawGame
+              )
+                return;
               const batched = [];
               if (modInfo !== null) {
                 batched.push(setDownloadModInfo(dlId, "nexus.modInfo", modInfo));
@@ -219,7 +231,7 @@ export function onChangeDownloads(api: IExtensionApi, nexus: Nexus) {
     200,
   );
 
-  return (oldValue: IModTable, newValue: IModTable) =>
+  return (oldValue: Record<string, IDownload>, newValue: Record<string, IDownload>) =>
     updateDebouncer.schedule(undefined, oldValue, newValue);
 }
 
@@ -345,14 +357,80 @@ export function onRequestOwnIssues(nexus: Nexus) {
   };
 }
 
-function getFileId(download: IDownload): number {
-  const res = getSafe(download, ["modInfo", "nexus", "ids", "fileId"], undefined);
+function downloadGame(state: IState, id: string): IGameStoredExt | undefined {
+  const gameId = metadataGame(state, id);
+  if (!gameId || gameId === SITE_ID) return undefined;
+  const game =
+    gameById(state, gameId) ??
+    knownGames(state).find((candidate) => candidate.details?.compatibleDownloads?.includes(gameId));
+  return game && { ...game, downloadGameId: gameId };
+}
 
-  if (res === undefined && getSafe(download, ["modInfo", "source"], undefined) === "nexus") {
-    return getSafe(download, ["modInfo", "ids", "fileId"], undefined);
-  } else {
-    return res;
+function existingNexusFile(state: IState, gameId: string, modId: number, fileId: number) {
+  return findArchive(state, gameId, (download) => {
+    const info = download.modInfo;
+    const ids = info?.nexus?.ids ?? (info?.source === "nexus" ? info.ids : undefined);
+    return (
+      Number(ids?.modId) === Number(modId) &&
+      Number(ids?.fileId) === Number(fileId) &&
+      (!ids?.gameId || metadataGame(state, ids.gameId) === metadataGame(state, gameId))
+    );
+  });
+}
+
+async function readyNexusArchive(
+  api: IExtensionApi,
+  id: string,
+  gameId: string,
+  modId: number,
+  fileId: number,
+): Promise<string | undefined> {
+  const current = () => api.getState().persistent.downloads.files[id];
+  if (current()?.state === "paused") {
+    await new Promise<void>((resolve, reject) => {
+      if (
+        !api.events.emit(
+          "resume-download",
+          id,
+          (error: Error) => (error ? reject(error) : resolve()),
+          { allowInstall: false },
+        )
+      ) {
+        reject(new ProcessCanceled("Cannot resume the archive"));
+      }
+    });
   }
+  const inProgress = () => ["init", "started", "finalizing"].includes(current()?.state);
+  if (inProgress()) {
+    await new Promise<void>((resolve) => {
+      const unsubscribe = api.store.subscribe(() => {
+        if (inProgress()) return;
+        unsubscribe();
+        resolve();
+      });
+    });
+  }
+  const row = current();
+  if (row?.state !== "finished") throw new ProcessCanceled("The download did not complete");
+  if (!row.localPath) return undefined;
+  const directory = downloadPathForGame(api.getState(), getDownloadGames(row)[0]);
+  try {
+    const stats = await fs.statAsync(path.join(directory, row.localPath));
+    if (!stats.isFile() || !stats.size) return undefined;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+  const state = api.getState();
+  if (
+    current()?.state !== "finished" ||
+    current().localPath !== row.localPath ||
+    downloadPathForGame(state, getDownloadGames(current())[0]) !== directory ||
+    existingNexusFile(state, gameId, modId, fileId) !== id
+  ) {
+    throw new ProcessCanceled("The download changed during verification");
+  }
+  return id;
 }
 
 function downloadFile(
@@ -363,15 +441,16 @@ function downloadFile(
   fileId: number,
   fileName?: string,
   allowInstall?: boolean,
+  update?: { profileId?: string },
 ): Bluebird<string> {
   const state: IState = api.getState();
-  const gameId = game?.id ?? SITE_ID;
+  const gameId = game?.downloadGameId ?? game?.id ?? SITE_ID;
   if (game != null && gameId !== SITE_ID && !isPremium(state)) {
     // The cached membership is the only thing saying no, and a plan bought on the website pushes
     // nothing to Vortex - so confirm it before refusing a download the user can now make.
     return Bluebird.resolve(ensureFreshMembership(api, nexus)).then(() => {
       if (isPremium(api.getState())) {
-        return downloadFile(api, nexus, game, modId, fileId, fileName, allowInstall);
+        return downloadFile(api, nexus, game, modId, fileId, fileName, allowInstall, update);
       }
       // nexusmods can't let users download files directly from client, without
       // showing ads
@@ -382,42 +461,8 @@ function downloadFile(
   const url = nxmModUrl(game, gameId, modId, fileId);
   log("debug", "downloading from generated nxm link", { url, fileName });
 
-  const downloads = state.persistent.downloads.files;
-  // check if the file is already downloaded. If not, download before starting the install
-  const existingId = Object.keys(downloads).find(
-    (downloadId) =>
-      (downloads[downloadId]?.game || []).includes(gameId) &&
-      downloads[downloadId]?.modInfo?.nexus?.ids?.modId === modId &&
-      downloads[downloadId]?.modInfo?.nexus?.ids?.fileId === fileId,
-  );
-  if (
-    existingId !== undefined &&
-    downloads[existingId]?.localPath !== undefined &&
-    downloads[existingId]?.state !== "failed"
-  ) {
-    log("debug", "found an existing matching download", {
-      id: existingId,
-      data: JSON.stringify(downloads[existingId]),
-    });
-    const downloadPath = downloadPathForGame(state, gameId);
-    return fs
-      .statAsync(path.join(downloadPath, downloads[existingId].localPath))
-      .then(() => Bluebird.resolve(existingId))
-      .catch((err) =>
-        err.code === "ENOENT"
-          ? startDownload(
-              api,
-              nexus,
-              url,
-              fileName !== undefined ? "replace" : "never",
-              fileName,
-              allowInstall,
-            )
-          : Bluebird.reject(err),
-      );
-  } else {
-    // startDownload will report network errors and only reject on usage error
-    return startDownload(
+  const start = () =>
+    startDownload(
       api,
       nexus,
       url,
@@ -425,7 +470,18 @@ function downloadFile(
       fileName,
       allowInstall,
     );
+  const existingId = existingNexusFile(state, gameId, modId, fileId);
+  if (!existingId) return start();
+  let release: () => void;
+  if (update && state.persistent.downloads.files[existingId].state !== "finished") {
+    release = waitForUpdate(api.store, existingId);
+    if (update.profileId)
+      api.store.dispatch(setDownloadModInfo(existingId, "updateProfileId", update.profileId));
+    api.store.dispatch(setDownloadModInfo(existingId, "startedAsUpdate", true));
   }
+  return Bluebird.resolve(readyNexusArchive(api, existingId, gameId, modId, fileId))
+    .finally(() => release?.())
+    .then((id) => id ?? start());
 }
 
 export function onModsUpdate(api: IExtensionApi, nexus: Nexus) {
@@ -438,18 +494,12 @@ export function onModsUpdate(api: IExtensionApi, nexus: Nexus) {
       allowSuppress: false,
     });
     api.store.dispatch(setUpdatingMods(gameId, true));
-    let game = gameId === SITE_ID ? null : gameById(api.getState(), gameId);
-    log("debug", "on mods update", { gameId, modIds });
-    if (!game) {
-      log("warn", "mod update requested for unknown game id", gameId);
-      // Attempt to get the current game from the state as a fallback
-      game = currentGame(api.getState());
-    }
-    const mods: { [modId: string]: IMod } = getSafe(
-      api.getState(),
-      ["persistent", "mods", game?.id],
-      {},
-    );
+    const state = api.getState();
+    const targetGameId = metadataGame(state, gameId);
+    const mods = state.persistent.mods[targetGameId] ?? {};
+    const active = activeProfile(state);
+    const profileId =
+      active?.gameId === targetGameId ? active.id : lastActiveProfileForGame(state, targetGameId);
     for (const modId of modIds) {
       const mod = mods[modId];
       if (!mod || mod.attributes?.source !== "nexus" || !mod.attributes?.newestFileId) {
@@ -465,7 +515,7 @@ export function onModsUpdate(api: IExtensionApi, nexus: Nexus) {
       }
       const numericModId = mod.attributes?.modId;
       const downloadGame = mod.attributes?.downloadGame ?? gameId;
-      onModUpdate(api, nexus)(downloadGame, numericModId, newestFileId, "nexus");
+      onModUpdate(api, nexus)(downloadGame, numericModId, newestFileId, "nexus", profileId);
     }
 
     api.dismissNotification("mods-update-multi");
@@ -474,51 +524,39 @@ export function onModsUpdate(api: IExtensionApi, nexus: Nexus) {
 }
 
 export function onModUpdate(api: IExtensionApi, nexus: Nexus) {
-  return (gameId: string, modId: number, fileId: number, source: string) => {
-    let game = gameId === SITE_ID ? null : gameById(api.store.getState(), gameId);
+  return (
+    gameId: string,
+    modId: number,
+    fileId: number,
+    source: string,
+    targetProfileId?: string,
+  ) => {
+    if (source !== "nexus") return;
+    const initial = api.getState();
+    const game = downloadGame(initial, gameId);
+    const active = activeProfile(initial);
+    const archiveGame = metadataGame(initial, gameId);
+    const profileId =
+      targetProfileId ??
+      (active &&
+      (archiveGame === SITE_ID || supportsDownload(initial, [archiveGame], active.gameId))
+        ? active.id
+        : lastActiveProfileForGame(initial, archiveGame));
+    const download: Bluebird<string> =
+      game || gameId === SITE_ID
+        ? downloadFile(api, nexus, game, modId, fileId, undefined, false, { profileId })
+        : Bluebird.reject(new ProcessCanceled("Game not found"));
 
-    if (!game) {
-      log("warn", "mod update requested for unknown game id", gameId);
-
-      // Attempt to get the current game from the state as a fallback - it's perfectly possible
-      //  for the passed gameId to be a compatibleDownload entry for the currently managed game.
-      game = currentGame(api.getState());
-    }
-
-    if (source !== "nexus") {
-      // not a mod from nexus mods
-      return;
-    }
-
-    const downloadGameId = truthy(game)
-      ? game.id !== gameId
-        ? gameId // download id is different from the game extension's id - this is a compatibleDownload entry.
-        : game.id
-      : gameId; // Game is not present in the state. Concurrency issue? lets just assign it to gameId.
-    const downloadFunc = () =>
-      truthy(game)
-        ? downloadFile(api, nexus, { ...game, downloadGameId }, modId, fileId, undefined, false)
-        : Bluebird.reject(new ProcessCanceled("Game not found")); // Can't download an update for a game extension that doesn't exist
-
-    downloadFunc()
-      .catch(AlreadyDownloaded, (err) => {
-        const state = api.getState();
-        const downloads = state.persistent.downloads.files;
-        const dlId = Object.keys(downloads).find(
-          (iter) => downloads[iter].localPath === err.fileName,
-        );
-        return dlId;
-      })
+    return download
+      .catch(AlreadyDownloaded, (err) =>
+        findExistingArchive(api.getState(), gameId, err, { nexus: { ids: { modId, fileId } } }),
+      )
       .then((downloadId) => {
-        const state = api.getState();
-        const downloads = state.persistent.downloads.files;
-
-        if (!truthy(downloadId)) {
-          // nop
-        } else if (downloads[downloadId]?.state !== "finished") {
-          api.store.dispatch(setDownloadModInfo(downloadId, "startedAsUpdate", true));
-        } else {
-          api.events.emit("start-install-download", downloadId);
+        if (
+          downloadId &&
+          api.getState().persistent.downloads.files[downloadId]?.state === "finished"
+        ) {
+          api.events.emit("start-install-download", downloadId, { profileId });
         }
       })
       .catch((err: unknown) => {
@@ -533,7 +571,12 @@ export function onModUpdate(api: IExtensionApi, nexus: Nexus) {
         api.showErrorNotification("Invalid URL", url, { allowReport: false });
       })
       .catch(ProcessCanceled, () => {
-        const url = [NEXUS_BASE_URL, nexusGameId(game, gameId), "mods", modId].join("/");
+        const url = [
+          NEXUS_BASE_URL,
+          nexusGameId(gameById(api.getState(), metadataGame(api.getState(), gameId)), gameId),
+          "mods",
+          modId,
+        ].join("/");
         const params = `?tab=files&file_id=${fileId}&nmm=1`;
         return opn(url + params).catch(() => undefined);
       })
@@ -554,20 +597,12 @@ export function onNexusDownload(
     fileName?: string,
     allowInstall?: boolean,
   ): Bluebird<string> => {
-    const game = gameId === SITE_ID ? null : gameById(api.store.getState(), gameId);
+    const game = downloadGame(api.getState(), gameId);
     log("debug", "on nexus download", fileName);
     return ensureLoggedIn(api)
       .then(() => {
         if (gameId === SITE_ID || game) {
-          return downloadFile(
-            api,
-            nexus,
-            { ...game, downloadGameId: gameId },
-            modId,
-            fileId,
-            fileName,
-            allowInstall,
-          );
+          return downloadFile(api, nexus, game, modId, fileId, fileName, allowInstall);
         } else {
           return Bluebird.reject(new ProcessCanceled("Game not found"));
         }
@@ -583,9 +618,9 @@ export function onNexusDownload(
         return Bluebird.resolve(undefined);
       })
       .catch(AlreadyDownloaded, (err) => {
-        const { files } = api.getState().persistent.downloads;
-        const dlId = Object.keys(files).find((iter) => files[iter].localPath === err.fileName);
-        return Bluebird.resolve(dlId);
+        return Bluebird.resolve(
+          findExistingArchive(api.getState(), gameId, err, { nexus: { ids: { modId, fileId } } }),
+        );
       })
       .catch((err) => {
         api.showErrorNotification("Nexus download failed", err);
@@ -1033,11 +1068,9 @@ export function onDownloadUpdate(
     }
 
     const state = api.getState();
-    const game = gameId === SITE_ID ? null : gameById(state, gameId);
-    const activeGame = currentGame(state);
-    const compatibleDownloads = activeGame?.details?.compatibleDownloads || [];
-    const hasCompatibleDownloadId = compatibleDownloads.includes(gameId);
-    if (game === undefined && !hasCompatibleDownloadId) {
+    gameId = metadataGame(state, gameId);
+    const game = downloadGame(state, gameId);
+    if (!game && gameId !== SITE_ID) {
       api.sendNotification({
         type: "error",
         title: "Invalid game id",
@@ -1049,7 +1082,7 @@ export function onDownloadUpdate(
     const fileIdNum = parseInt(fileId, 10);
 
     return Bluebird.resolve(
-      nexus.getModFiles(parseInt(modId, 10), nexusGameId(game, gameId) || gameId),
+      nexus.getModFiles(parseInt(modId, 10), nexusGameId(gameById(state, gameId), gameId)),
     )
       .then((files) => {
         let updateFileId: number;
@@ -1095,37 +1128,25 @@ export function onDownloadUpdate(
           urlParsed.searchParams.set("campaign", campaign);
         }
         const state: IState = api.store.getState();
-        const downloads = state.persistent.downloads.files;
-        // check if the file is already downloaded. If not, download before starting the install
-        const existingId = Object.keys(downloads).find((downloadId) => {
-          return (
-            getFileId(downloads[downloadId]) === fileIdNum &&
-            downloads[downloadId].state !== "failed"
-          );
-        });
-
-        if (existingId !== undefined) {
-          if (downloads[existingId].state === "paused") {
-            // allowInstall: false - the caller (InstallManager.downloadMatching) owns the
-            // installation of this download; auto-install on completion would install it twice.
-            return Bluebird.fromCallback((cb) =>
-              api.events.emit("resume-download", existingId, cb, { allowInstall: false }),
-            ).then(() => ({ error: null, dlId: existingId }));
-          } else {
-            return Bluebird.resolve({ error: null, dlId: existingId });
-          }
-        }
-
-        return startDownload(
-          api,
-          nexus,
-          urlParsed.toString(),
-          "never",
-          undefined,
-          false,
-          false,
-          referenceTag,
-        )
+        const existingId = existingNexusFile(state, gameId, Number(modId), updateFileId);
+        const ready = existingId
+          ? readyNexusArchive(api, existingId, gameId, Number(modId), updateFileId)
+          : Promise.resolve(undefined);
+        return Bluebird.resolve(ready)
+          .then(
+            (id) =>
+              id ??
+              startDownload(
+                api,
+                nexus,
+                urlParsed.toString(),
+                existingId ? "always" : "never",
+                undefined,
+                false,
+                false,
+                referenceTag,
+              ),
+          )
           .then((dlId) => ({ error: null, dlId }))
           .catch((err) => ({ error: err }));
       })

@@ -11,6 +11,8 @@ import {
   pauseDownload,
 } from "./extensions/download_management/actions/state";
 import type { IGameStored } from "./extensions/gamemode_management/types/IGameStored";
+import { redownloadArchive } from "./extensions/mod_management/InstallManager";
+import { onModUpdate } from "./extensions/nexus_integration/eventHandlers";
 import { expandCompatibleGameIds, isResumableCheckpoint } from "./IPCDownloadAdapter";
 import { test } from "./test-utils/downloadAdapterTest";
 
@@ -275,3 +277,126 @@ test("startup preserves native resume admission for an empty checkpoint", async 
   );
   expect(h.start).not.toHaveBeenCalled();
 });
+
+test("preserves download routing and source when the Nexus name is null", async ({
+  makeDownloadAdapter,
+}) => {
+  const h = makeDownloadAdapter();
+  h.events.emit(
+    "start-download",
+    ["https://example.com/file.zip"],
+    {
+      game: "residentevil22019",
+      name: null,
+      source: "nexus",
+      referenceTag: "keep",
+    },
+    null,
+    vi.fn(),
+  );
+  await h.started.promise;
+  const { downloadId } = await h.start.mock.results[0].value;
+  await vi.waitFor(() =>
+    expect(h.getState().persistent.downloads.files[downloadId]).toMatchObject({
+      game: ["residentevil22019"],
+      modInfo: { source: "nexus", referenceTag: "keep" },
+    }),
+  );
+  expect(h.start.mock.calls[0][0]).toContain("residentevil22019");
+});
+
+test("accepts a redownload with no completion callback or optional arguments", async ({
+  makeDownloadAdapter,
+}) => {
+  const h = makeDownloadAdapter();
+  h.events.emit(
+    "start-download",
+    ["https://example.com/file.zip"],
+    { game: ["residentevil22019"], source: "nexus" },
+    "file.zip",
+  );
+  await vi.waitFor(() => expect(h.start).toHaveBeenCalledOnce());
+  expect(h.start.mock.calls[0][0]).toContain("residentevil22019");
+});
+
+test("Delete and Redownload preserves the chosen games and Nexus identity", async ({
+  makeDownloadAdapter,
+}) => {
+  const h = makeDownloadAdapter({
+    download: {
+      state: "finished",
+      game: ["residentevil22019", "custom"],
+      modInfo: { source: "nexus", nexus: { ids: { fileId: 42, modId: 7 } } },
+    },
+  });
+  await mkdir(path.dirname(h.dest), { recursive: true });
+  await writeFile(h.dest, "damaged");
+  redownloadArchive(h.api, h.downloadId);
+  await vi.waitFor(() =>
+    expect(h.getState().persistent.downloads.files["new-0"]).toMatchObject({
+      game: ["residentevil22019", "custom"],
+      modInfo: {
+        game: "residentevil22019",
+        source: "nexus",
+        nexus: { ids: { fileId: 42, modId: 7 } },
+      },
+    }),
+  );
+});
+
+test("a restored update installs on its original profile", async ({ makeDownloadAdapter }) => {
+  const h = makeDownloadAdapter({
+    download: { state: "paused", modInfo: { startedAsUpdate: true, updateProfileId: "owner" } },
+  });
+  const start = vi.fn();
+  h.events.on("start-install-download", start);
+  const done = new Promise<void>((resolve) => h.events.on("did-finish-download", () => resolve()));
+  h.events.emit("resume-download", h.downloadId, () => undefined);
+  await h.started.promise;
+  await mkdir(path.dirname(h.dest), { recursive: true });
+  await writeFile(h.dest, Buffer.alloc(100));
+  h.getStates.mockResolvedValue({ [h.downloadId]: wireState("completed", 100) });
+  await vi.advanceTimersByTimeAsync(250);
+  await done;
+  expect(start).toHaveBeenCalledExactlyOnceWith(h.downloadId, { profileId: "owner" });
+});
+
+it("includes both games sharing the Neverwinter Nexus page", () => {
+  const games = ["nwn", "nwnee"].map((id) => ({
+    ...game(id),
+    details: { nexusPageId: "neverwinter" },
+  }));
+  expect(expandCompatibleGameIds(games, "nwn")).toEqual(["nwn", "nwnee"]);
+  expect(expandCompatibleGameIds(games, "nwn", false)).toEqual(["nwn"]);
+});
+
+for (const allowInstall of [false, undefined] as const) {
+  test(
+    "a joined update installs once after completion with allowInstall " + allowInstall,
+    async ({ makeDownloadAdapter }) => {
+      const h = makeDownloadAdapter({
+        automationInstall: true,
+        download: {
+          state: "paused",
+          game: ["site"],
+          modInfo: { source: "nexus", nexus: { ids: { modId: 7, fileId: 200, gameId: "site" } } },
+        },
+      });
+      const install = vi.fn();
+      h.events.on("start-install-download", install);
+      await new Promise<void>((resolve, reject) =>
+        h.events.emit("resume-download", h.downloadId, (err) => (err ? reject(err) : resolve()), {
+          allowInstall,
+        }),
+      );
+      const update = onModUpdate(h.api, {} as never)("site", 7, 200, "nexus", "owner");
+      expect(install).not.toHaveBeenCalled();
+      await mkdir(path.dirname(h.dest), { recursive: true });
+      await writeFile(h.dest, Buffer.alloc(100));
+      h.getStates.mockResolvedValue({ [h.downloadId]: wireState("completed", 100) });
+      await vi.advanceTimersByTimeAsync(250);
+      await update;
+      expect(install).toHaveBeenCalledExactlyOnceWith(h.downloadId, { profileId: "owner" });
+    },
+  );
+}

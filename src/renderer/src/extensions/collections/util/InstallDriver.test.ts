@@ -17,6 +17,8 @@ import { describe, expect, vi } from "vitest";
 import {
   makeCollectionModInfo,
   makeDownload,
+  makeGameStored,
+  registerHarnessGame,
   makeFileListItem,
   makeInstallerChoices,
   makeMod,
@@ -371,6 +373,33 @@ describe("InstallDriver premium install journey", () => {
 });
 
 describe("InstallDriver churn (events from non-members / other collections)", () => {
+  test("ignores another game's install even with an identical rule tag or name", async ({
+    startCollection,
+  }) => {
+    const rule = makeRule({
+      type: "requires",
+      reference: { logicalFileName: "Main.zip", tag: "same", description: "member" },
+      installerChoices: makeInstallerChoices(),
+    });
+    const h = await startCollection(makeCollectionFixture({ id: "col", rule }));
+    h.setState((s) => {
+      s.persistent.mods.other = {
+        tagged: makeMod({ id: "tagged", attributes: { referenceTag: "same" } }),
+        named: makeMod({ id: "named" }),
+      };
+      s.persistent.downloads.files.other = makeDownload({
+        id: "other",
+        game: ["other"],
+        localPath: "Main.zip",
+      });
+    });
+    const before = h.dispatched.length;
+    h.emit("did-install-mod", "other", "other", "tagged");
+    h.emit("did-install-mod", "other", "other", "named");
+    expect(h.driver.installedMods).toHaveLength(0);
+    expect(h.dispatched).toHaveLength(before);
+    expect(applyPatches).not.toHaveBeenCalled();
+  });
   test("does not let a non-member mod's did-install-mod touch the active install", async ({
     startCollection,
   }) => {
@@ -907,3 +936,33 @@ describe("InstallDriver collection membership tags", () => {
     expect(tags).toContain("theirs");
   });
 });
+
+for (const source of ["skyrimse", "site"]) {
+  test("attributes an untagged " + source + " tool to a VR collection", async ({ makeDriver }) => {
+    registerHarnessGame("skyrimvr");
+    const vr = { ...profile, gameId: "skyrimvr" };
+    const rule = makeRule({
+      type: "requires",
+      reference: { gameId: source, repo: { repository: "nexus", modId: "42", fileId: "100" } },
+    });
+    const { collection, download } = makeCollectionFixture({ id: "col-vr", rule });
+    const h = makeDriver({
+      knownGames: [
+        makeGameStored(),
+        makeGameStored({ id: vr.gameId, details: { compatibleDownloads: ["skyrimse"] } }),
+      ],
+      mods: { [vr.gameId]: { [collection.id]: collection } },
+      downloads: { [download.id]: download },
+      profiles: { [vr.id]: vr },
+    });
+    await h.driver.start(vr, collection);
+    h.setState((s) => {
+      s.persistent.mods[vr.gameId].member = makeMod({
+        id: "member",
+        attributes: { modId: 42, fileId: 100 },
+      });
+    });
+    h.emit("did-install-mod", vr.gameId, "untagged", "member");
+    expect(h.driver.installedMods.map((m) => m.id)).toContain("member");
+  });
+}

@@ -101,7 +101,9 @@ describe("profile mod controls", () => {
     expect(await changeProfileMods(api, "p", "disable")).toBe(true);
     expect(saved()).toEqual(["a", "c"]);
     expect([isEnabled("a"), isEnabled("b"), isEnabled("c")]).toEqual([false, false, false]);
-    expect(emit).toHaveBeenCalledWith("mods-enabled", ["a", "c"], false, "game", undefined);
+    expect(emit).toHaveBeenCalledWith("mods-enabled", ["a", "c"], false, "game", {
+      profileId: "p",
+    });
 
     expect(await changeProfileMods(api, "p", "restore")).toBe(true);
     expect([isEnabled("a"), isEnabled("b"), isEnabled("c")]).toEqual([true, false, true]);

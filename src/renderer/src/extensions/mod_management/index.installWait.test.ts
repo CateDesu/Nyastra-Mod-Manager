@@ -22,7 +22,7 @@ import { getGame } from "../gamemode_management/util/getGame";
 import hardlinkInit from "../hardlink_activator/index";
 import * as profileActions from "../profile_management/actions/profiles";
 import { profilesReducer } from "../profile_management/reducers/profiles";
-import initMods from "./index";
+import initMods, { onModsEnabled, registerDeployments } from "./index";
 import InstallManager from "./InstallManager";
 import { deploymentReducer } from "./reducers/deployment";
 import { sessionReducer } from "./reducers/session";
@@ -141,7 +141,16 @@ test.each(["before", "during"])(
       <T, A extends readonly unknown[]>(_name: string, callback: (...args: A) => PromiseLike<T>) =>
       (...args: A) =>
         retainEnabledWork(callback(...args));
-    h.api.lookupModMeta = vi.fn<typeof h.api.lookupModMeta>().mockResolvedValue([]);
+    h.api.lookupModMeta = vi.fn<typeof h.api.lookupModMeta>().mockResolvedValue([
+      {
+        value: {
+          gameId: "residentevil22019",
+          sourceURI: "nxm://residentevil22019/mods/1/files/2",
+          source: "nexus",
+          fileName: "member.zip",
+        },
+      } as never,
+    ]);
     h.api.lookupModReference = vi.fn<typeof h.api.lookupModReference>().mockResolvedValue([]);
     h.api.emitAndAwait = (async (event: string, ...args: unknown[]) => {
       await track(h.emitAndAwait(event, ...args));
@@ -263,6 +272,7 @@ test.each(["before", "during"])(
       expect(installed).toHaveBeenCalledExactlyOnceWith(null, "member");
       expect(deployed).toHaveBeenCalledExactlyOnceWith(null);
       expect(waitCount).toBe(overlap ? 1 : 0);
+      expect(mods[0].attributes?.source).not.toBe("nexus");
       expect(mods.map((mod) => [mod.id, mod.state])).toEqual([["member", "installed"]]);
       expect(h.getState().persistent.profiles[profile.id].modState.member.enabled).toBe(true);
       expect(fs.readFileSync(sourcePath, "utf8")).toBe(payload);
@@ -291,3 +301,83 @@ test.each(["before", "during"])(
   },
   20000,
 );
+
+test("background enables remain pending and the timer is pinned to the foreground profile", async () => {
+  const h = makeApiHarness(
+    {
+      profiles: { active: makeProfile({ id: "active", gameId: "a" }) },
+      activeProfileId: "active",
+    },
+    [
+      { path: ["persistent", "deployment"], reducer: deploymentReducer },
+      { path: ["session", "notifications"], reducer: notificationsReducer },
+      { path: ["session", "base"], reducer: baseSessionReducer },
+    ],
+  );
+  h.setState((s) => {
+    s.settings.automation = { ...s.settings.automation, deploy: true };
+  });
+  const schedule = vi.fn();
+  const enable = onModsEnabled(h.api, { schedule } as never);
+  enable(["id"], true, "b", { profileId: "background", skipStateChangeEvent: true });
+  expect(h.getState().persistent.deployment.needToDeploy.b).toBe(true);
+  expect(schedule).not.toHaveBeenCalled();
+  enable(["id"], true, "a", { profileId: "active", skipStateChangeEvent: true });
+  expect(schedule.mock.calls[0][2]).toBe("active");
+  expect(h.getState().persistent.deployment.needToDeploy.a).toBe(true);
+});
+
+test("explicit deployments keep their profile, progress and errors across queued toggles", async () => {
+  const h = makeApiHarness(
+    {
+      profiles: {
+        a: makeProfile({ id: "a", gameId: "g" }),
+        b: makeProfile({ id: "b", gameId: "g" }),
+      },
+      activeProfileId: "a",
+    },
+    [
+      { path: ["persistent", "deployment"], reducer: deploymentReducer },
+      { path: ["session", "notifications"], reducer: notificationsReducer },
+      { path: ["session", "base"], reducer: baseSessionReducer },
+    ],
+  );
+  h.setState((s) => {
+    s.settings.automation = { ...s.settings.automation, deploy: true };
+  });
+  const gate = deferred();
+  const error = new Error("B failed");
+  const deploy = vi
+    .fn()
+    .mockReturnValueOnce(gate.promise)
+    .mockRejectedValueOnce(error)
+    .mockResolvedValue(undefined);
+  const progress = vi.fn();
+  const options = { failOnError: true };
+  registerDeployments(h.api, deploy);
+  vi.useFakeTimers();
+  try {
+    const a = vi.fn();
+    h.api.events.emit("deploy-mods", a);
+    await vi.waitFor(() => expect(deploy).toHaveBeenCalledTimes(1));
+    const result = new Promise<Error>((resolve) =>
+      h.api.events.emit("deploy-mods", resolve, "b", progress, options),
+    );
+    const third = new Promise<Error>((resolve) => h.api.events.emit("deploy-mods", resolve));
+    h.api.events.emit("mods-enabled", ["mod"], true, "g", {
+      profileId: "a",
+      skipStateChangeEvent: true,
+    });
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(deploy).toHaveBeenCalledTimes(1);
+    gate.resolve();
+    expect(await result).toBe(error);
+    expect(await third).toBeNull();
+    expect(deploy.mock.calls[1]).toEqual([h.api, false, "b", progress, options]);
+    expect(deploy.mock.calls.slice(0, 3).map((call) => call[2])).toEqual(["a", "b", "a"]);
+    expect(a).toHaveBeenCalledExactlyOnceWith(null);
+  } finally {
+    gate.resolve();
+    vi.useRealTimers();
+  }
+});

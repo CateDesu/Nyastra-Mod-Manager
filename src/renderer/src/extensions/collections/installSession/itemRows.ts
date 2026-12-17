@@ -6,6 +6,8 @@ import type {
 } from "../../../types/collections/ICollectionInstallSession";
 import { modRuleId, reconstructModStatus } from "../../../util/collectionInstallSession";
 import type { IDownload } from "../../download_management/types/IDownload";
+import { supportsDownload } from "../../download_management/util/metadataScope";
+import type { IGameStored } from "../../gamemode_management/types/IGameStored";
 import type { IMod, IModRule } from "../../mod_management/types/IMod";
 import { findDownloadByRef } from "../../mod_management/util/dependencies";
 import { findModByRef } from "../../mod_management/util/findModByRef";
@@ -70,6 +72,8 @@ function rowFromDownload(dlId: string, download: IDownload, rule: IModRule): Ite
 // its installed mod / download without the findModByRef/findDownloadByRef per-rule scan that
 // dominated render time on large collections.
 interface RowIndexes {
+  knownGames?: IGameStored[];
+  gameId?: string;
   // installed mod by each reference tag it satisfies, and (backup) by content hash
   modByTag: Map<string, IMod>;
   modByMd5: Map<string, IMod>;
@@ -113,10 +117,17 @@ function persistentRow(
 
   // downloads carry a tag per rule they satisfy, so the tag index resolves the archive for every
   // collection referencing it; only a tagless rule needs the scan.
-  const dlId =
-    tag !== undefined
-      ? indexes.downloadIdByTag.get(tag)
-      : findDownloadByRef(rule.reference, downloads);
+  const tagged = tag !== undefined ? indexes.downloadIdByTag.get(tag) : undefined;
+  const gameId = rule.reference.gameId || indexes.gameId;
+  let dlId = tagged;
+  if (
+    tag === undefined ||
+    (tagged &&
+      gameId &&
+      !supportsDownload(indexes.knownGames, downloads[tagged].game ?? [], gameId))
+  ) {
+    dlId = findDownloadByRef(rule.reference, downloads, indexes.knownGames, gameId);
+  }
   const download = dlId !== undefined ? downloads[dlId] : undefined;
   const data = download !== undefined ? rowFromDownload(dlId, download, rule) : stubRow(rule);
 
@@ -158,6 +169,8 @@ function stubRow(rule: IModRule): ItemRowData {
 export function buildCollectionItemRows(
   params: {
     rules: IModRule[];
+    knownGames?: IGameStored[];
+    gameId?: string;
     // keyed by mod id
     mods: Record<string, IMod>;
     // keyed by download id
@@ -179,6 +192,8 @@ export function buildCollectionItemRows(
   // every reference tag they satisfy and by content hash (fileMD5); downloads by every reference
   // tag. First entry wins on the (rare) duplicate, matching findModByRef's first-match.
   const indexes: RowIndexes = {
+    knownGames: params.knownGames,
+    gameId: params.gameId,
     modByTag: new Map<string, IMod>(),
     modByMd5: new Map<string, IMod>(),
     downloadIdByTag: new Map<string, string>(),

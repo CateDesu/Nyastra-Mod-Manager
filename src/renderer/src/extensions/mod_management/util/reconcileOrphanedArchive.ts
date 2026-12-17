@@ -4,6 +4,7 @@ import * as path from "path";
 import { log } from "../../../logging";
 import type { IExtensionApi } from "../../../types/IExtensionContext";
 import { downloadPathForGame } from "../../../util/selectors";
+import getDownloadGames from "../../download_management/util/getDownloadGames";
 
 /**
  * Guard against an orphaned archive: a file present in the game's download folder with no matching
@@ -23,7 +24,7 @@ export async function reconcileOrphanedArchive(
   }
   const state = api.getState();
   const alreadyTracked = Object.values(state.persistent.downloads.files).some(
-    (dl) => dl.localPath === fileName,
+    (dl) => dl.localPath === fileName && getDownloadGames(dl)[0] === gameId,
   );
   if (alreadyTracked) {
     return;

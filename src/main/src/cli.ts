@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { formatProgramVersion } from "@vortex/shared";
@@ -123,7 +123,14 @@ const SKIP_ARGS: Record<string, number> = {
   "--merge": 1,
 };
 
-export function filterArgs(input: string[]): string[] {
+// Capture the caller's directory before main changes to the runtime folder.
+const launchDirectory = process.cwd();
+
+export function resolveUserData(value: string): string {
+  return path.resolve(launchDirectory, value);
+}
+
+export function filterArgs(input: string[], resolveStorage = false): string[] {
   let skipCount = 0;
   let keepCount = 0;
   const result = Array<string>();
@@ -135,14 +142,18 @@ export function filterArgs(input: string[]): string[] {
     } else if (idx === 0) {
       // skip
     } else if (keepCount > 0) {
-      result.push(arg);
+      result.push(resolveStorage && input[idx - 1] === "--user-data" ? resolveUserData(arg) : arg);
       keepCount--;
     } else if (Object.hasOwn(SKIP_ARGS, option)) {
       skipCount = arg === option ? (SKIP_ARGS[option] ?? 0) : 0;
     } else if (/^nxm:\/\//i.test(arg) || /^-[di].+/.test(arg)) {
       // These action forms carry their value in the same token.
     } else {
-      result.push(arg);
+      result.push(
+        resolveStorage && arg.startsWith("--user-data=")
+          ? "--user-data=" + resolveUserData(arg.slice("--user-data=".length))
+          : arg,
+      );
       if (arg === option && Object.hasOwn(ARG_COUNTS, option)) {
         keepCount = ARG_COUNTS[option] ?? 0;
       } else if (
@@ -195,6 +206,7 @@ export function updateStartupSettings(updater: (current: IParameters) => IParame
   const current = getStartupSettings();
   const updated = updater(current);
   const json = JSON.stringify(updated);
+  mkdirSync(path.dirname(filePath), { recursive: true });
   writeFileSync(filePath, json);
 }
 
@@ -298,7 +310,7 @@ export function parseCommandline(argv: string[], electronIsShitHack: boolean): I
 }
 
 export function relaunch(args?: string[]) {
-  app.relaunch({ args: [...filterArgs(process.argv), ...(args || [])] });
+  app.relaunch({ args: [...filterArgs(process.argv, true), ...(args || [])] });
   // Close windows rather than calling app.quit() directly: Application's
   // window-all-closed handler performs the async finalize / waitForRendererExit
   // / DuckDB shutdown sequence and calls app.quit() itself at the end.

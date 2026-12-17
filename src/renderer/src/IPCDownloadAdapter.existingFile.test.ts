@@ -1,8 +1,8 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import * as path from "node:path";
 
 import { AlreadyDownloaded } from "@vortex/shared/errors";
-import { afterEach, describe, expect } from "vitest";
+import { afterEach, describe, expect, vi } from "vitest";
 
 import { addLocalDownload } from "./extensions/download_management/actions/state";
 import { test } from "./test-utils/downloadAdapterTest";
@@ -129,3 +129,98 @@ describe("start-download for a file already on disk (GH #23885)", () => {
     expect(h.start).not.toHaveBeenCalled();
   });
 });
+
+test("an update with the same filename and a new file ID starts a new transfer", async ({
+  makeDownloadAdapter,
+}) => {
+  const h = makeDownloadAdapter({
+    download: {
+      localPath: TRACKED,
+      game: ["skyrimse"],
+      state: "finished",
+      modInfo: { nexus: { ids: { modId: 7, fileId: 1 } } },
+    },
+  });
+  await putOnDisk(h.dest);
+  const started = new Promise<string>((resolve) =>
+    h.events.emit(
+      "start-download",
+      ["https://example.com/new.zip"],
+      { game: "skyrimse", nexus: { ids: { modId: 7, fileId: 2 } } },
+      TRACKED,
+      () => resolve("reused"),
+      "never",
+    ),
+  );
+  expect(await Promise.race([started, h.started.promise.then(() => "started")])).toBe("started");
+  expect(h.start.mock.calls[0][0]).not.toBe(h.dest);
+});
+
+for (const mode of ["ask", "replace", "never"] as const) {
+  for (const kind of ["dependency", "collection", "local", "untracked"] as const) {
+    test(`${mode} preserves a colliding ${kind} archive`, async ({ makeDownloadAdapter }) => {
+      const h = makeDownloadAdapter({
+        download: {
+          state: "finished",
+          localPath: kind === "untracked" ? "other.zip" : TRACKED,
+          modInfo:
+            kind === "local"
+              ? {}
+              : {
+                  nexus: {
+                    ids:
+                      kind === "collection"
+                        ? { collectionId: 7, revisionId: 1 }
+                        : { modId: 7, fileId: 1 },
+                  },
+                },
+        },
+      });
+      h.adapter.registerProtocol("nxm", async () => ({
+        urls: ["https://example.com/download"],
+        meta: {},
+      }));
+      const old = path.join(path.dirname(h.dest), TRACKED);
+      await putOnDisk(old);
+      const url =
+        kind === "collection" ? "https://example.com/archive" : "nxm://skyrimse/mods/7/files/2";
+      const info =
+        kind === "collection"
+          ? { nexus: { ids: { collectionId: 7, revisionId: 2 } } }
+          : { meta: { sourceURI: url } };
+      h.setNextDialog({ action: "Use existing", input: {} });
+      const result = new Promise<string>((resolve) =>
+        h.events.emit(
+          "start-download",
+          [url],
+          { game: "skyrimse", ...info },
+          TRACKED,
+          (err, id) => resolve(err ? "reused" : id),
+          mode,
+        ),
+      );
+      expect(await Promise.race([result, h.started.promise.then(() => "starting")])).toBe(
+        "starting",
+      );
+      const { downloadId } = await h.start.mock.results[0].value;
+      const temp = h.start.mock.calls[0][0];
+      await writeFile(temp, "fresh");
+      h.getStates.mockResolvedValue({
+        [downloadId]: {
+          status: "completed",
+          fileName: TRACKED,
+          bytesReceived: 5,
+          bytesWritten: 5,
+          size: 5,
+          isChunked: false,
+          error: null,
+        },
+      });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(await result).toBe(downloadId);
+      expect(await readFile(old, "utf8")).toBe(FILE_BYTES);
+      const saved = h.getState().persistent.downloads.files[downloadId].localPath;
+      expect(await readFile(path.join(path.dirname(old), saved), "utf8")).toBe("fresh");
+    });
+  }
+}

@@ -1,6 +1,6 @@
 import { describe, expect, vi } from "vitest";
 
-import { makeModFileInfo, makeModRequirement } from "@/test-utils/builders";
+import { makeModFileInfo, makeModRequirement, makeProfile } from "@/test-utils/builders";
 import { test } from "@/test-utils/harnessTest";
 import type { IApiHarness } from "@/test-utils/harnessTypes";
 import { ProcessCanceled, UserCanceled } from "@/util/CustomErrors";
@@ -98,4 +98,23 @@ describe("onDownloadRequirement", () => {
       expect(harness.notifications).toEqual([]);
     });
   });
+});
+
+test("a requirement keeps its starting profile through download completion", async ({
+  makeApi,
+}) => {
+  const h = makeApi({
+    profiles: { owner: makeProfile({ id: "owner", gameId: "skyrimvr" }) },
+    activeProfileId: "owner",
+  });
+  h.api.events.on("start-download", (_urls, _info, _name, cb) => {
+    h.setState((s) => {
+      s.settings.profiles.activeProfileId = undefined;
+    });
+    cb(null, "dl");
+  });
+  const install = vi.fn((_id, _options, cb) => cb(null, "installed"));
+  h.api.events.on("start-install-download", install);
+  expect(await onDownloadRequirement(h.api, REQUIREMENT, MAIN_FILE)).toBe(true);
+  expect(install.mock.calls[0][1]).toMatchObject({ profileId: "owner", allowAutoEnable: true });
 });

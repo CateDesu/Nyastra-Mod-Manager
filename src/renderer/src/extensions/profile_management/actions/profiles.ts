@@ -53,6 +53,7 @@ export const setProfileActivated = safeCreateAction(
 );
 
 export interface IEnableOptions {
+  profileId?: string;
   installed?: boolean;
   allowAutoDeploy?: boolean;
   willBeReplaced?: boolean;
@@ -92,12 +93,15 @@ const setModsEnabled = (() => {
           }
           if (modIds.length > 0) {
             const profile: IProfile = profileById(api.getState(), profileId);
-            if (profile !== undefined) {
+            if (profile !== undefined && !profile.pendingRemove) {
               batchDispatch(
                 api.store,
                 modIds.map((id) => setModEnabled(profileId, id, enable)),
               );
-              api.events.emit("mods-enabled", modIds, enable, profile.gameId, options);
+              api.events.emit("mods-enabled", modIds, enable, profile.gameId, {
+                ...options,
+                profileId,
+              });
             }
           }
 
@@ -112,7 +116,7 @@ const setModsEnabled = (() => {
         return Bluebird.resolve();
       }
       const willChange = modIdsIn.filter(
-        (id) => (profile.modState?.[id]?.enabled ?? false) !== enableIn,
+        (id) => !!id && (profile.modState?.[id]?.enabled ?? false) !== enableIn,
       );
       return Bluebird.resolve(ppFunc(profileIdIn, willChange, enableIn, optionsIn)).catch((err) => {
         api.showErrorNotification("Failed to enable/disable mod", err);

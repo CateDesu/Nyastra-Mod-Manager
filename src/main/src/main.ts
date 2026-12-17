@@ -56,7 +56,7 @@ if (process.env.VORTEX_E2E === "1") {
 import { NativePathResolver } from "@vortex/shared/filesystem";
 
 import Application from "./Application";
-import { parseCommandline } from "./cli";
+import { parseCommandline, resolveUserData } from "./cli";
 import { init as initDownloadIpc } from "./downloading/ipc";
 import { DownloadManager } from "./downloading/manager";
 import { terminateAsync } from "./errorHandling";
@@ -70,7 +70,7 @@ import { NodeFileSystemBackendImpl } from "./filesystem/backend";
 import { NodeFileSystemImpl } from "./filesystem/filesystem-impl";
 import { initFileSystem } from "./filesystem/instance";
 import { PathResolverRegistryImpl } from "./filesystem/path-resolver-registry";
-import { getVortexPath } from "./getVortexPath";
+import { getVortexPath, setVortexPath } from "./getVortexPath";
 import { init as initIpcHandlers } from "./ipcHandlers";
 import { log } from "./logging";
 import StylesheetCompiler from "./stylesheetCompiler";
@@ -163,6 +163,11 @@ const handleError = (error: Error) => {
 async function main(): Promise<void> {
   // important: The following has to be synchronous!
   const mainArgs = parseCommandline(process.argv, false);
+  if (mainArgs.userData !== undefined && process.env.VORTEX_E2E !== "1") {
+    mainArgs.userData = resolveUserData(mainArgs.userData);
+    mkdirSync(mainArgs.userData, { recursive: true });
+    setVortexPath("userData", mainArgs.userData);
+  }
 
   if (mainArgs.report) {
     return sendReportFile(mainArgs.report)

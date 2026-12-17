@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import type { IParameters } from "@vortex/shared/cli";
 import { beforeEach, expect, test, vi } from "vitest";
 
@@ -177,3 +179,21 @@ for (const option of ["-EpicPortal", "--epic-portal"]) {
     expect(next.restore).toBeUndefined();
   });
 }
+
+test.each([true, false])(
+  "resolves relative profile paths before restarting with attached=%s",
+  (attached) => {
+    const executable = "/fixture/nyastra-mod-manager";
+    const expected = path.resolve("second profile");
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue("/fixture/runtime");
+    try {
+      const args = restart([
+        executable,
+        ...(attached ? ["--user-data=./second profile"] : ["--user-data", "./second profile"]),
+      ]);
+      expect(parseCommandline([executable, ...args], false).userData).toBe(expected);
+    } finally {
+      cwd.mockRestore();
+    }
+  },
+);

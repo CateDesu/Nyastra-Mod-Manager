@@ -71,3 +71,18 @@ describe("protocol registration and external URL dispatch", () => {
     }
   }
 });
+
+it("accepts direct links when desktop registration fails", async () => {
+  const h = makeNxmHarness();
+  const manager = new ExtensionManager({}, h.api.events);
+  const api = manager.getApi();
+  const state = h.api.getState();
+  api.getState = (() => ({
+    ...state,
+    session: { ...state.session, base: { commandLine: {} } },
+  })) as typeof api.getState;
+  const received = vi.fn();
+  vi.mocked(registerProtocolHandler).mockRejectedValueOnce(new Error("xdg unavailable"));
+  await expect(api.registerProtocol("nxm", true, received)).rejects.toThrow("xdg unavailable");
+  expect(manager.getProtocolHandler("nxm")).toBe(received);
+});

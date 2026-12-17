@@ -42,7 +42,7 @@ vi.mock("./util/queryDLInfo", async (original) => ({
   ...(await original<typeof Metadata>()),
   default: () => PromiseBB.resolve(),
 }));
-import { setDownloadHash } from "./actions/state";
+import { addLocalDownload, setDownloadHash } from "./actions/state";
 import { queryInfoInternal } from "./util/queryDLInfo";
 
 const unlinkGate = vi.hoisted(() => ({
@@ -369,7 +369,7 @@ for (const previous of [false, true]) {
     expect(run.callback).toHaveBeenCalledExactlyOnceWith(ids);
     expect(Object.keys(h.getState().persistent.downloads.files)).toEqual(ids);
     const row = h.getState().persistent.downloads.files[ids[0]];
-    expect(row.game).toEqual(["next-game", GAME]);
+    expect(row.game).toEqual(["next-game"]);
     expect(await readFile(path.join(root, "next-game", row.localPath!))).toEqual(replacement);
     await expect(stat(destination)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readdir(path.dirname(destination))).toEqual([]);
@@ -934,4 +934,43 @@ it("rollback does not grant alias ownership after the replacement loses its iden
   expect(await readFile(backup)).toEqual(oldBytes);
   expect(h.errorNotifications).toHaveLength(1);
   expect((h.errorNotifications[0].message as Error).message).toContain(backup);
+});
+
+it("imports a bundle into the requested game while another is active", async () => {
+  const h = setup(false);
+  const file = path.join(root, "member.7z");
+  await writeFile(file, "bundle");
+  const ids = await new Promise<string[]>((resolve) =>
+    h.api.events.emit("import-downloads", [file], resolve, true, "game-b"),
+  );
+  expect(ids).toHaveLength(1);
+  expect(h.getState().persistent.downloads.files[ids[0]].game).toEqual(["game-b"]);
+  expect(await readFile(path.join(root, "game-b", "member.7z"), "utf8")).toBe("bundle");
+  expect(await readdir(path.join(root, GAME))).toEqual([]);
+});
+
+it("the local download watcher scopes metadata and ignores revoked or stale results", async () => {
+  const h = setup(false);
+  const entry = (domain: string, status?: string) => ({
+    value: { gameId: domain, sourceURI: `nxm://${domain}/mods/1/files/2`, status },
+  });
+  const good = entry(GAME);
+  const stale = deferred<unknown[]>();
+  h.api.lookupModMeta = vi
+    .fn()
+    .mockResolvedValueOnce([entry("other")])
+    .mockResolvedValueOnce([entry(GAME, "revoked"), entry(GAME, "unpublished"), good])
+    .mockReturnValueOnce(stale.promise);
+  for (const name of ["foreign", "valid", "changed"])
+    h.api.store.dispatch(addLocalDownload(name, GAME, name + ".zip", 123));
+  await vi.waitFor(() => expect(h.api.lookupModMeta).toHaveBeenCalledTimes(3));
+  h.setState((s) => {
+    s.persistent.downloads.files.changed.game = ["other"];
+  });
+  stale.resolve([good]);
+  await delay(10);
+  const rows = h.getState().persistent.downloads.files;
+  expect(rows.foreign.modInfo.meta).toBeUndefined();
+  expect(rows.valid.modInfo.meta).toEqual(good.value);
+  expect(rows.changed.modInfo.meta).toBeUndefined();
 });

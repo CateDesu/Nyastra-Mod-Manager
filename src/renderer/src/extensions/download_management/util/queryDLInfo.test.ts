@@ -24,6 +24,7 @@ vi.mock("../../profile_management/selectors", () => ({
 }));
 vi.mock("../../../util/log", () => ({ log: vi.fn() }));
 
+import { canReuseArchive } from "./findArchive";
 import { downloadDomains, queryInfoInternal, scopeToDomains } from "./queryDLInfo";
 
 const DL_ID = "dl-1";
@@ -161,7 +162,7 @@ describe("queryInfoInternal metadata stamping (#21979)", () => {
     const { infoSets } = await run([ownHit], { nexus: { ids: { fileId: 999 } } });
 
     // server handed back data for a different file than we downloaded - ignore all of it
-    expect(keys(infoSets)).toContain("meta");
+    expect(keys(infoSets)).not.toContain("meta");
     expect(keys(infoSets)).not.toContain("source");
     expect(keys(infoSets).some((k) => k.startsWith("nexus.ids."))).toBe(false);
   });
@@ -175,4 +176,32 @@ describe("queryInfoInternal metadata stamping (#21979)", () => {
 
     expect(valueOf(infoSets, "source")).toBe("unknown");
   });
+});
+
+it("rejects a foreign Nexus link even when local metadata omits its domain", async () => {
+  const local = { ...foreignHit, value: { ...foreignHit.value, domainName: undefined } };
+  expect(await run([local])).toEqual({ infoSets: [], emitted: [] });
+});
+
+it("keeps all explicit game choices after a metadata move", async () => {
+  const { emitted } = await run([foreignHit], undefined, ["first", "megastoresimulator", "third"]);
+  expect(emitted[0].args[1]).toEqual(["megastoresimulator", "first", "third"]);
+});
+
+it("rejects conflicting mod IDs before applying any metadata", async () => {
+  expect(await run([ownHit], { nexus: { ids: { modId: 99, fileId: 200 } } })).toEqual({
+    infoSets: [],
+    emitted: [],
+  });
+});
+it("keeps explicit NXM links and download IDs ahead of stale metadata", () => {
+  const row = {
+    state: "finished",
+    modInfo: {
+      nexus: { ids: { modId: 10, fileId: 100 } },
+      meta: { sourceURI: "nxm://game/mods/99/files/200" },
+    },
+  } as any;
+  expect(canReuseArchive(row, {}, "NXM://game/mods/10/files/100")).toBe(true);
+  expect(canReuseArchive(row, {}, "NXM://game/mods/99/files/200")).toBe(false);
 });

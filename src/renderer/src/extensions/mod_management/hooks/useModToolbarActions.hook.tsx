@@ -4,7 +4,7 @@ import _ from "lodash";
 import React, { useCallback, useMemo } from "react";
 import { shallowEqual, useDispatch, useSelector } from "react-redux";
 
-import { setConfirmPurge, setModAttribute } from "@/actions";
+import { setConfirmPurge } from "@/actions";
 import { useMainContext } from "@/contexts";
 import { registerAction } from "@/controls/ActionControl";
 import { useExtensionObjects } from "@/ExtensionProvider";
@@ -15,19 +15,15 @@ import { PopoverMenu } from "@/ui/components/popover/PopoverMenu";
 import type { IToolbarAnalytics } from "@/ui/components/toolbar/Toolbar.context";
 import type { IToolbarAction } from "@/ui/components/toolbar/ToolbarGroup";
 import { trackedActions } from "@/ui/components/toolbar/ToolbarGroup";
-import { fileMD5 } from "@/util/checksum";
 import { TemporaryError, UserCanceled } from "@/util/CustomErrors";
-import * as fs from "@/util/fs";
 import type { TFunction } from "@/util/i18n";
 import * as selectors from "@/util/selectors";
 import { getSafe } from "@/util/storeHelper";
-import { batchDispatch } from "@/util/util";
 import { getIconPath } from "@/views/components/iconMap";
 
-import NXMUrl from "../../nexus_integration/NXMUrl";
+import { selectArchive } from "../../download_management/util/importArchives";
 import { selectModsToUpdate } from "../util/collection_update_warning/collectionUpdateWarning";
 import { NoDeployment } from "../util/exceptions";
-import metaLookupMatch from "../util/metaLookupMatch";
 import updateState from "../util/modUpdateState";
 import type { IModWithState } from "../views/CheckModVersionsButton";
 import { useActivator, useDeployMods, useNoMethodWarning } from "./useDeployMods.hook";
@@ -261,63 +257,7 @@ const useInstallFromFileAction = (t: TFunction): IPositionedAction => {
   const copyOnIFF = useSelector((state: IState) => state.settings.downloads.copyOnIFF);
 
   const install = useCallback(() => {
-    void api.selectFile({ title: t("Select archive") }).then((filePath) => {
-      if (filePath === undefined) {
-        return;
-      }
-
-      if (copyOnIFF) {
-        api.events.emit("import-downloads", [filePath], (dlIds: string[]) => {
-          dlIds.forEach((dlId) => api.events.emit("start-install-download", dlId));
-        });
-        return;
-      }
-
-      api.events.emit("start-install", filePath, (error: Error, id: string) => {
-        if (error) {
-          return;
-        }
-
-        const gameId = selectors.activeGameId(api.getState());
-
-        return Promise.all([fileMD5(filePath), fs.statAsync(filePath)])
-          .then(([md5, stat]) =>
-            api.lookupModMeta({ fileMD5: md5, filePath, gameId, fileSize: stat.size }, false),
-          )
-          .then((modInfo) => {
-            const match = metaLookupMatch(modInfo, filePath, gameId);
-            if (match === undefined) {
-              return;
-            }
-
-            const info = match.value;
-            const actions = [];
-            const setInfo = (key: string, value: any) => {
-              if (value !== undefined) {
-                actions.push(setModAttribute(gameId, id, key, value));
-              }
-            };
-
-            try {
-              const nxmUrl = new NXMUrl(info.sourceURI);
-              setInfo("source", "nexus");
-              setInfo("description", info.details.description);
-              setInfo("category", info.details.category);
-              setInfo("downloadGame", nxmUrl.gameId);
-              setInfo("fileId", nxmUrl.fileId);
-              setInfo("modId", nxmUrl.modId);
-              batchDispatch(api.store, actions);
-            } catch {
-              setInfo("source", "unknown");
-            }
-          })
-          .catch((err) => {
-            log("warn", "failed to look up mod meta info", {
-              message: getErrorMessageOrDefault(err),
-            });
-          });
-      });
-    });
+    void selectArchive(api, { title: t("Select archive") }, copyOnIFF);
   }, [api, copyOnIFF, t]);
 
   return useMemo(

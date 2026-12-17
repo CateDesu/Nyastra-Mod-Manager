@@ -272,7 +272,8 @@ for (const scenario of [
     if (scenario === "missing") fs.unlinkSync(f.target);
     let current = true;
     const imported = vi.fn(
-      (files: string[], callback: (ids: string[]) => void, silent: boolean) => {
+      (files: string[], callback: (ids: string[]) => void, silent: boolean, target: string) => {
+        expect(target).toBe("skyrimse");
         expect(files).toEqual([f.bundled]);
         expect(silent).toBe(true);
         if (scenario === "empty import") return callback([]);
@@ -480,3 +481,11 @@ for (const timing of ["before admission", "during install"] as const) {
     });
   }
 }
+
+test("a foreign bundled import result is never tagged", async ({ makeInstallManager }) => {
+  const f = makeCacheFixture(makeInstallManager);
+  fs.unlinkSync(f.target);
+  f.h.api.events.on("import-downloads", (_paths, cb) => cb(["unrelated"]));
+  await expect(f.run()).rejects.toBeInstanceOf(ProcessCanceled);
+  expect(f.h.getState().persistent.downloads.files.unrelated.modInfo).toEqual({});
+});

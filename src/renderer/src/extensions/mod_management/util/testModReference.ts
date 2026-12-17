@@ -5,8 +5,10 @@ import { minimatch } from "minimatch";
 import * as semver from "semver";
 
 import type { IModLookupData } from "../../../types/IModLookupResult";
+import type { IState } from "../../../types/IState";
 import { truthy } from "../../../util/util";
 import type { IDownload } from "../../download_management/types/IDownload";
+import { supportsDownload } from "../../download_management/util/metadataScope";
 import NXMUrl from "../../nexus_integration/NXMUrl";
 import type {
   IChoiceType,
@@ -321,6 +323,11 @@ function testRef(
     return false;
   }
 
+  // right game?
+  if (ref.gameId !== undefined && mod.game !== undefined && mod.game.indexOf(ref.gameId) === -1) {
+    return false;
+  }
+
   // if an id is set, it has to match
   if (ref.id != null && (modId != null || idOnlyRef(ref)) && ref.id !== modId) {
     return false;
@@ -432,11 +439,6 @@ function testRef(
     }
   }
 
-  // right game?
-  if (ref.gameId !== undefined && mod.game !== undefined && mod.game.indexOf(ref.gameId) === -1) {
-    return false;
-  }
-
   if (source !== undefined && modId !== undefined && ref.idHint !== modId) {
     // if this resolved to a different mod
     onRefResolved?.(source.gameId, source.modId, ref, modId);
@@ -459,15 +461,40 @@ export interface IReferenceIdentifiers {
   condition?: () => boolean;
 }
 
+export function testDownloadReference(
+  state: IState,
+  lookup: IModLookupInfo,
+  ref: IModReference,
+): boolean {
+  if (ref?.gameId && lookup.game?.length && !lookup.game.includes(ref.gameId)) {
+    if (!supportsDownload(state, lookup.game, ref.gameId)) return false;
+    return testModReference({ ...lookup, game: [...lookup.game, ref.gameId] }, ref);
+  }
+  return testModReference(lookup, ref);
+}
+
 export function testRefByIdentifiers(
   identifiers: IReferenceIdentifiers,
   ref: IModReference,
+  state?: IState,
 ): boolean {
   if (identifiers == null || typeof identifiers !== "object" || Array.isArray(identifiers)) {
     return false;
   }
 
-  const { fileNames, modId, fileIds, condition } = identifiers;
+  if (
+    ref.gameId &&
+    identifiers.gameId &&
+    !supportsDownload(state, [identifiers.gameId], ref.gameId)
+  )
+    return false;
+
+  const { fileNames, modId, condition } = identifiers;
+  const fileIds = identifiers.fileIds?.length
+    ? identifiers.fileIds
+    : Number.isFinite(identifiers.fileId)
+      ? [String(identifiers.fileId)]
+      : [];
   if (ref.repo?.modId != null && modId != null) {
     // Definitive match: same mod page and same file
     if (

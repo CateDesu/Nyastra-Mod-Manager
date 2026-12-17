@@ -1,18 +1,11 @@
-import { getErrorMessageOrDefault } from "@vortex/shared";
 import * as React from "react";
 
 import { ComponentEx, connect, translate } from "../../../controls/ComponentEx";
 import type { ButtonType } from "../../../controls/IconBar";
 import ToolbarIcon from "../../../controls/ToolbarIcon";
 import type { IState } from "../../../types/IState";
-import { fileMD5 } from "../../../util/checksum";
-import * as fs from "../../../util/fs";
-import { log } from "../../../util/log";
 import { activeGameId } from "../../../util/selectors";
-import { batchDispatch } from "../../../util/util";
-import NXMUrl from "../../nexus_integration/NXMUrl";
-import { setModAttribute } from "../actions/mods";
-import metaLookupMatch from "../util/metaLookupMatch";
+import { selectArchive } from "../../download_management/util/importArchives";
 
 export interface IBaseProps {
   buttonType: ButtonType;
@@ -44,67 +37,7 @@ class InstallButton extends ComponentEx<IProps, {}> {
       properties: ["openFile"],
     };
 
-    this.context.api.selectFile(options).then((result) => {
-      const { api } = this.context;
-      if (result !== undefined) {
-        if (this.props.copyOnIFF) {
-          api.events.emit("import-downloads", [result], (dlIds: string[]) => {
-            dlIds.forEach((dlId) => {
-              api.events.emit("start-install-download", dlId);
-            });
-          });
-        } else {
-          api.events.emit("start-install", result, (error, id: string) => {
-            if (error) {
-              return;
-            }
-            const state = api.getState();
-            const gameId = activeGameId(state);
-            return Promise.all([fileMD5(result), fs.statAsync(result)])
-              .then((res) =>
-                api.lookupModMeta(
-                  {
-                    fileMD5: res[0],
-                    filePath: result,
-                    gameId,
-                    fileSize: res[1].size,
-                  },
-                  false,
-                ),
-              )
-              .then((modInfo) => {
-                const match = metaLookupMatch(modInfo, result, gameId);
-                if (match !== undefined) {
-                  const actions = [];
-                  const info = match.value;
-                  const setInfo = (key: string, value: any) => {
-                    if (value !== undefined) {
-                      actions.push(setModAttribute(gameId, id, key, value));
-                    }
-                  };
-                  try {
-                    const nxmUrl = new NXMUrl(info.sourceURI);
-                    setInfo("source", "nexus");
-                    setInfo("description", info.details.description);
-                    setInfo("category", info.details.category);
-                    setInfo("downloadGame", nxmUrl.gameId);
-                    setInfo("fileId", nxmUrl.fileId);
-                    setInfo("modId", nxmUrl.modId);
-                    batchDispatch(api.store, actions);
-                  } catch (err) {
-                    setInfo("source", "unknown");
-                  }
-                }
-              })
-              .catch((err) => {
-                log("warn", "failed to look up mod meta info", {
-                  message: getErrorMessageOrDefault(err),
-                });
-              });
-          });
-        }
-      }
-    });
+    void selectArchive(this.context.api, options, this.props.copyOnIFF);
   };
 }
 

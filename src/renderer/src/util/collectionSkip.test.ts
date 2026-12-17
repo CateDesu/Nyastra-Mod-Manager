@@ -8,7 +8,9 @@
  */
 import { describe, expect } from "vitest";
 
+import { collectionModToRule } from "../extensions/collections/util/transformCollection";
 import type { IModRule } from "../extensions/mod_management/types/IMod";
+import NXMUrl from "../extensions/nexus_integration/NXMUrl";
 import {
   makeInstallState,
   makeMod,
@@ -315,4 +317,29 @@ describe("markCollectionMemberSkipped - no active session", () => {
 
     expect(matched).toBe(false);
   });
+});
+
+test("a free skip matches an exact collection member by Nexus domain", ({ makeApi }) => {
+  const rule = collectionModToRule([], {
+    domainName: "skyrimspecialedition",
+    name: "Member",
+    version: "1.0.0",
+    source: { type: "nexus", updatePolicy: "exact", modId: 42, fileId: 100 },
+  } as never);
+  expect(rule.reference.gameId).toBe("skyrimse");
+  const h = makeApi(ruleOverrides(rule));
+  const { identifiers } = new NXMUrl("nxm://skyrimspecialedition/mods/42/files/100");
+  expect(markCollectionMemberSkipped(h.api, { identifiers })).toBe(true);
+  expect(statusOf(h, rule)).toBe("ignored");
+  expect(durableIgnored(h)).toBe(true);
+});
+test("a fuzzy skip cannot cross Nexus pages", ({ makeApi }) => {
+  const rule = repoRule({ gameId: GAME_ID, versionMatch: "*" });
+  const h = makeApi(ruleOverrides(rule));
+  expect(
+    markCollectionMemberSkipped(h.api, {
+      identifiers: { gameId: "other", modId: 42, fileIds: ["100"] },
+    }),
+  ).toBe(false);
+  expect(statusOf(h, rule)).toBe("pending");
 });

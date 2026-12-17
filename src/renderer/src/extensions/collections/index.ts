@@ -349,6 +349,7 @@ async function pauseCollection(
   modId: string,
   silent?: boolean,
   trigger?: CollectionPauseTrigger,
+  controller: Pick<InstallDriver, "pause" | "cancel"> = driver,
 ) {
   const state = api.getState();
   const mods = state.persistent.mods[gameId];
@@ -364,7 +365,7 @@ async function pauseCollection(
   log("info", "pause collection", { gameId, modId, trigger });
 
   (collection?.rules ?? []).forEach((rule) => {
-    const dlId = findDownloadByRef(rule.reference, downloads);
+    const dlId = findDownloadByRef(rule.reference, downloads, state, gameId);
     // Only pause downloads still in progress (matches the active-download check in
     // IPCDownloadAdapter.hydrateFromState). A collection paused mid-install has many members already
     // fully downloaded; pausing those is needless and makes the download manager throw "is not
@@ -379,9 +380,9 @@ async function pauseCollection(
   // as a terminal cancel. Everything else - user pause, logout, game switch, and the
   // free-user dialog's cancel button - is a resumable pause tracked as a paused event.
   if (trigger === "remove") {
-    driver.cancel();
+    controller.cancel();
   } else {
-    driver.pause(trigger ?? "user");
+    controller.pause(trigger ?? "user");
   }
 
   api.dismissNotification(INSTALLING_NOTIFICATION_ID + modId);
@@ -396,11 +397,12 @@ async function pauseCollection(
   }
 }
 
-async function removeCollection(
+export async function removeCollection(
   api: IExtensionApi,
   gameId: string,
   modId: string,
   cancel: boolean,
+  controller: Pick<InstallDriver, "pause" | "cancel"> = driver,
 ) {
   const state = api.getState();
   const mods = state.persistent.mods[gameId];
@@ -458,8 +460,6 @@ async function removeCollection(
 
   modsBeingRemoved.add(makeModKey(gameId, modId));
 
-  await pauseCollection(api, gameId, modId, true, "remove");
-
   let progress = 0;
   const notiId = shortid();
   const modName = renderModName(collection);
@@ -481,18 +481,24 @@ async function removeCollection(
   };
 
   try {
+    await pauseCollection(api, gameId, modId, true, "remove", controller);
     doProgress("Removing downloads", 0);
-    const downloads = state.persistent.downloads.files;
+    const current = api.getState();
+    const liveCollection = current.persistent.mods[gameId]?.[modId];
+    if (!liveCollection || liveCollection.archiveId !== collection.archiveId) return;
+    const downloads = current.persistent.downloads.files;
+    const removing = new Set<string>();
 
     // either way, all running downloads are canceled. If selected, so are finished downloads
     let completed = 0;
     await Promise.all(
-      (collection.rules ?? []).map(async (rule) => {
-        const dlId = findDownloadByRef(rule.reference, downloads);
+      (liveCollection.rules ?? []).map(async (rule) => {
+        const dlId = findDownloadByRef(rule.reference, downloads, current, gameId);
 
-        if (dlId !== undefined) {
-          const download = state.persistent.downloads.files[dlId];
+        if (dlId !== undefined && !removing.has(dlId)) {
+          const download = api.getState().persistent.downloads.files[dlId];
           if (download !== undefined && (deleteArchives || download.state !== "finished")) {
+            removing.add(dlId);
             await toPromise((cb) =>
               api.events.emit("remove-download", dlId, cb, {
                 silent: true,
@@ -501,7 +507,7 @@ async function removeCollection(
             );
           }
         }
-        doProgress("Removing downloads", 50 * (completed++ / collection.rules.length));
+        doProgress("Removing downloads", 50 * (completed++ / liveCollection.rules.length));
       }),
     );
 
@@ -509,8 +515,9 @@ async function removeCollection(
     completed = 0;
     // if selected, remove mods
     if (deleteMods) {
-      const removeMods: string[] = (collection.rules ?? [])
-        .map((rule) => findModByRef(rule.reference, mods))
+      const liveMods = api.getState().persistent.mods[gameId] ?? {};
+      const removeMods: string[] = (liveCollection.rules ?? [])
+        .map((rule) => findModByRef(rule.reference, liveMods))
         .filter((mod) => mod !== undefined)
         .map((mod) => mod.id);
 
@@ -529,7 +536,7 @@ async function removeCollection(
     {
       // finally remove the collection itself
       doProgress("Removing collection", 0.99);
-      const download = state.persistent.downloads.files[collection.archiveId];
+      const download = api.getState().persistent.downloads.files[collection.archiveId];
       if (download !== undefined) {
         await toPromise((cb) =>
           api.events.emit("remove-download", collection.archiveId, cb, {
@@ -1522,11 +1529,14 @@ function once(api: IExtensionApi, collectionsCB: () => ICallbackMap) {
     }
   });
 
-  api.events.on("did-download-collection", async (dlId: string) => {
+  api.events.on("did-download-collection", async (dlId: string, profileId?: string) => {
     try {
       const dlInfo: IDownload = getSafe(state().persistent.downloads.files, [dlId], undefined);
-      const profile = selectors.activeProfile(state());
-      if (profile === undefined || dlInfo === undefined) {
+      const profile =
+        profileId === undefined
+          ? selectors.activeProfile(state())
+          : selectors.profileById(state(), profileId);
+      if (!profile || profile.pendingRemove || dlInfo === undefined) {
         return;
       }
       if (!dlInfo.game.includes(profile.gameId)) {
@@ -1544,7 +1554,7 @@ function once(api: IExtensionApi, collectionsCB: () => ICallbackMap) {
           replace: {
             collectionName: dlInfo.modInfo?.name ?? dlInfo.localPath,
             expectedGame: expectedGame?.name ?? api.translate("an unsupported game"),
-            actualGame: actualGame.name,
+            actualGame: actualGame?.name ?? profile.gameId,
           },
         });
 

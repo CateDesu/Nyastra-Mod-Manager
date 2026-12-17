@@ -646,3 +646,39 @@ installManagerTest(
     expect(f.h.getState().persistent.mods[TARGET]?.["original+new"]).toBeUndefined();
   },
 );
+
+test.each([
+  ["site", ACTIVE],
+  ["site", ACTIVE, TARGET],
+])("respects explicit site tool profiles with game tags %s", async (...games) => {
+  const f = await fixture(games);
+  f.manageProfile();
+  await f.start({ profileId: "target" });
+  expect(f.install.mock.calls[0][8]).toBe(TARGET);
+  expect(f.install.mock.calls[0][4].profileId).toBe("target");
+  expect(f.install.mock.calls[0][15]()).toBe(true);
+  const attempt = f.start({ profileId: "target" });
+  f.h.setState((s) => {
+    delete s.persistent.profiles.target;
+  });
+  await attempt;
+  expect(f.install).toHaveBeenCalledOnce();
+  expect(f.install.mock.calls[0][15]()).toBe(false);
+  expect(f.callback).toHaveBeenCalledWith(expect.any(UserCanceled), undefined);
+});
+test.each(["neverwinter", "nwn"])("routes %s to the managed enhanced edition", async (source) => {
+  const f = await fixture([source]);
+  f.manageProfile("nwnee");
+  f.h.setState((s) => {
+    for (const id of ["nwn", "nwnee"])
+      s.session.gameMode.known.push(
+        makeGameStored({ id, details: { nexusPageId: "neverwinter" } }),
+      );
+    s.settings.gameMode.discovered.nwnee = { path: f.root };
+    s.settings.profiles.activeProfileId = "target";
+  });
+  await f.start();
+  expect(f.emitAndAwait).not.toHaveBeenCalled();
+  expect(f.install.mock.calls[0][8]).toBe("nwnee");
+  expect(f.install.mock.calls[0][4].downloadProfileId).toBe("target");
+});

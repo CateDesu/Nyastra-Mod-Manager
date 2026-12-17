@@ -432,7 +432,7 @@ async function install() {
       const launcherIdentity = writeAtomic(
         wrapper,
         `#!/bin/sh
-unset LD_PRELOAD LD_LIBRARY_PATH
+unset LD_PRELOAD LD_LIBRARY_PATH APPIMAGE APPDIR
 case "\${1-}" in
   [nN][xX][mM]:*) set -- --install "$@" ;;
 esac

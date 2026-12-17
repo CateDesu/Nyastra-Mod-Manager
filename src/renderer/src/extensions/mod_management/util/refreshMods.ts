@@ -9,6 +9,7 @@ import { getApplication } from "../../../util/application";
 import { folderIsMissing } from "../../../util/folderIsMissing";
 import * as fs from "../../../util/fs";
 import { IGNORABLE_PREFIXES } from "../../../util/getFileList";
+import { findArchive } from "../../download_management/util/findArchive";
 import { setModArchiveId } from "../actions/mods";
 import type { IMod } from "../types/IMod";
 
@@ -200,8 +201,14 @@ function refreshMods(
               fileName,
             });
             if (fileName !== undefined) {
-              const archiveId = Object.keys(downloads).find(
-                (iter) => downloads[iter].localPath === fileName,
+              const archiveId = findArchive(
+                state,
+                mod.attributes?.downloadGame || gameId,
+                (download) =>
+                  download.localPath === fileName &&
+                  (!mod.attributes?.fileMD5 ||
+                    !download.fileMD5 ||
+                    download.fileMD5 === mod.attributes.fileMD5),
               );
               if (archiveId !== undefined) {
                 log("debug", "reassigning to archive", { modId, archiveId });

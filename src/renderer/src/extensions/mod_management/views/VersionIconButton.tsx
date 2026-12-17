@@ -3,6 +3,7 @@ import * as React from "react";
 
 import { ComponentEx } from "../../../controls/ComponentEx";
 import { IconButton } from "../../../controls/TooltipControls";
+import { activeProfile } from "../../../util/selectors";
 import { getSafe } from "../../../util/storeHelper";
 import type { IDownload } from "../../download_management/types/IDownload";
 import type { IModWithState } from "../types/IModProps";
@@ -116,6 +117,7 @@ class VersionIconButton extends ComponentEx<IProps, {}> {
     const { api } = this.context;
     const { mod, mods } = this.props;
 
+    const profileId = activeProfile(api.getState())?.id;
     const collectionNames = collectionNamesByMod(mods, [mod.id])[mod.id];
     if (collectionNames !== undefined && !(await confirmCollectionModUpdate(collectionNames))) {
       return;
@@ -127,6 +129,7 @@ class VersionIconButton extends ComponentEx<IProps, {}> {
       mod.attributes?.modId,
       newestFileId,
       mod.attributes?.source,
+      profileId,
     );
   };
 

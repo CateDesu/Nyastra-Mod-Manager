@@ -839,18 +839,16 @@ function genUpdateModDeployment(installManager: InstallManager) {
               const mods: Record<string, IMod> =
                 updatedState.persistent.mods?.[profile.gameId] ?? {};
               const updatedProfile = updatedState.persistent.profiles[profile.id];
-              if (updatedProfile !== undefined) {
-                profile = updatedProfile;
-              } else {
-                // I don't think this can happen
-                log("warn", "profile no longer found?", profileId);
+              if (updatedProfile?.gameId !== gameId || updatedProfile.pendingRemove) {
+                throw new ProcessCanceled("The deployment profile is no longer available");
               }
+              profile = updatedProfile;
 
               progress(t("Checking for external changes"), 5);
               await dealWithExternalChanges(
                 api,
                 activator,
-                profileId,
+                profile.id,
                 stagingPath,
                 modPaths,
                 lastDeployment,
@@ -1230,7 +1228,63 @@ function cleanupIncompleteInstalls(api: IExtensionApi) {
   });
 }
 
-function onModsEnabled(api: IExtensionApi, deploymentTimer: Debouncer) {
+export function registerDeployments(
+  api: IExtensionApi,
+  deploy: ReturnType<typeof genUpdateModDeployment>,
+) {
+  // Debounce toggles only. Each explicit request owns its options and callback.
+  let tail = Promise.resolve();
+  const enqueue = (
+    manual: boolean,
+    profileId: string,
+    progress?: (text: string, percent: number) => void,
+    options?: IDeployOptions,
+    fromToggle = false,
+  ) => {
+    const profile = profileById(api.getState(), profileId);
+    const task = tail.then(() => {
+      const state = api.getState();
+      if (
+        fromToggle &&
+        (activeProfile(state)?.id !== profileId ||
+          (state.settings.profiles.nextProfileId &&
+            state.settings.profiles.nextProfileId !== profileId))
+      )
+        return;
+      if (!profile || profileById(state, profileId)?.gameId !== profile.gameId) {
+        if (options?.failOnError)
+          throw new ProcessCanceled("The deployment profile is no longer available");
+        return;
+      }
+      return deploy(api, manual, profileId, progress, options);
+    });
+    tail = task.catch(() => undefined);
+    return task;
+  };
+  const deploymentTimer = new Debouncer(enqueue, 2000);
+  api.events.on(
+    "deploy-mods",
+    (
+      callback: (err: Error) => void,
+      profileId?: string,
+      progress?: (text: string, percent: number) => void,
+      options?: IDeployOptions,
+    ) => {
+      if ((callback as any)?.called) return;
+      const target = profileId ?? activeProfile(api.getState())?.id;
+      void enqueue(options?.manual === true, target, progress, options).then(
+        () => callback?.(null),
+        (err) => callback?.(unknownToError(err)),
+      );
+    },
+  );
+  api.events.on("await-activation", (callback: (err: Error) => void) => {
+    deploymentTimer.wait((err) => void tail.then(() => callback(err)));
+  });
+  api.events.on("mods-enabled", onModsEnabled(api, deploymentTimer));
+}
+
+export function onModsEnabled(api: IExtensionApi, deploymentTimer: Debouncer) {
   // TODO: Make sure the file overrides are checked on mod enable/disable!
   return (mods: string[], enabled: boolean, gameId: string, options?: IEnableOptions) => {
     const { store } = api;
@@ -1252,15 +1306,27 @@ function onModsEnabled(api: IExtensionApi, deploymentTimer: Debouncer) {
         );
       }
     });
-    if (state.settings.automation.deploy && options?.allowAutoDeploy !== false) {
+    if (!state.persistent.deployment.needToDeploy[gameId]) {
+      store.dispatch(setDeploymentNecessary(gameId, true));
+    }
+    const profile = activeProfile(state);
+    if (
+      profile &&
+      profile.gameId === gameId &&
+      (!options?.profileId || profile.id === options.profileId) &&
+      state.settings.automation.deploy &&
+      options?.allowAutoDeploy !== false
+    ) {
       // Lets the UI show the deploy as under way while the timer runs down.
       store.dispatch(startActivity("mods", "deployment_pending"));
       deploymentTimer.schedule(
         () => store.dispatch(stopActivity("mods", "deployment_pending")),
         false,
+        profile.id,
+        undefined,
+        undefined,
+        true,
       );
-    } else if (!state.persistent.deployment.needToDeploy[gameId]) {
-      store.dispatch(setDeploymentNecessary(gameId, true));
     }
   };
 }
@@ -1485,34 +1551,7 @@ function once(api: IExtensionApi) {
   }
 
   const updateModDeployment = genUpdateModDeployment(installManager);
-  const deploymentTimer = new Debouncer(
-    (
-      manual: boolean,
-      profileId: string,
-      progressCB: (text: string, percent: number) => void,
-      deployOptions?: IDeployOptions,
-    ) => updateModDeployment(api, manual, profileId, progressCB, deployOptions),
-    2000,
-  );
-
-  api.events.on(
-    "deploy-mods",
-    (
-      callback: (err: Error) => void,
-      profileId?: string,
-      progressCB?: (text: string, percent: number) => void,
-      deployOptions?: IDeployOptions,
-    ) => {
-      // Can't believe that 7+ years in, we still didn't have deployment options defined.
-      if (!(callback as any).called) {
-        if (deployOptions?.manual === true) {
-          deploymentTimer.runNow(callback, true, profileId, progressCB, deployOptions);
-        } else {
-          deploymentTimer.runNow(callback, false, profileId, progressCB, deployOptions);
-        }
-      }
-    },
-  );
+  registerDeployments(api, updateModDeployment);
 
   const removeModToastDebouncer = new Debouncer(
     () => {
@@ -1587,12 +1626,6 @@ function once(api: IExtensionApi) {
         .catch((err) => callback(unknownToError(err)));
     },
   );
-
-  api.events.on("await-activation", (callback: (err: Error) => void) => {
-    deploymentTimer.wait(callback);
-  });
-
-  api.events.on("mods-enabled", onModsEnabled(api, deploymentTimer));
 
   api.events.on("gamemode-activated", (newMode: string) =>
     onGameModeActivated(api, getAllActivators(), newMode),
@@ -1708,23 +1741,37 @@ function once(api: IExtensionApi) {
     }
   });
 
-  api.events.on("start-install", (archivePath: string, callback?: (error, id: string) => void) => {
-    const { enable } = api.store.getState().settings.automation;
-    installManager.install(
-      null,
-      archivePath,
-      [activeGameId(store.getState())],
-      api,
-      {
-        download: {
-          localPath: path.basename(archivePath),
+  api.events.on(
+    "start-install",
+    (archivePath: string, callback?: (error, id: string) => void, profileId?: string) => {
+      const state = store.getState();
+      const { enable } = state.settings.automation;
+      const profile =
+        profileId === undefined ? activeProfile(state) : profileById(state, profileId);
+      if (profileId && (!profile || profile.pendingRemove)) {
+        const error = new ProcessCanceled("The install profile is no longer available");
+        if (callback) callback(error, undefined);
+        else api.showErrorNotification("Installation failed", error, { allowReport: false });
+        return;
+      }
+      installManager.install(
+        null,
+        archivePath,
+        [profile?.gameId],
+        api,
+        {
+          downloadProfileId: profile?.id,
+          download: {
+            localPath: path.basename(archivePath),
+          },
         },
-      },
-      true,
-      enable,
-      callback,
-    );
-  });
+        true,
+        enable,
+        callback,
+        profile?.gameId,
+      );
+    },
+  );
 
   api.events.on(
     "start-install-download",

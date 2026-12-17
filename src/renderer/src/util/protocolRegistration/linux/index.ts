@@ -42,6 +42,7 @@ export function registerLinuxProtocolHandler(options: IProtocolRegistrationOptio
     setAsDefault: options.setAsDefault,
     executablePath: process.execPath,
     appPath: getVortexPath("package"),
+    userDataPath: options.userDataPath,
   });
 }
 

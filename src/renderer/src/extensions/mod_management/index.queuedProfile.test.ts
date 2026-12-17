@@ -14,7 +14,6 @@ import {
   managerInternals,
 } from "../../test-utils/builders";
 import type { IExtensionContext } from "../../types/IExtensionContext";
-import Debouncer from "../../util/Debouncer";
 import * as activity from "../../util/errorHandling";
 import { getGame } from "../gamemode_management/util/getGame";
 import hardlinkInit from "../hardlink_activator/index";
@@ -125,37 +124,6 @@ test("does not reroute a retired explicit profile in the deployment queue", asyn
   const i = managerInternals(manager);
   const completions: number[] = [];
   const errors: unknown[] = [];
-  const queues = new Set<Debouncer>();
-  const nativeRun = Debouncer.prototype.runNow;
-  vi.spyOn(Debouncer.prototype, "runNow").mockImplementation(function (this: Debouncer, ...args) {
-    queues.add(this);
-    return nativeRun.apply(this, args);
-  });
-  let insideQueue = 0;
-  const queueRunDescriptor = Object.getOwnPropertyDescriptor(Debouncer.prototype, "run");
-  const queueRun = Debouncer.prototype["run"];
-  Object.defineProperty(Debouncer.prototype, "run", {
-    configurable: true,
-    writable: true,
-    ...queueRunDescriptor,
-    value: function (this: Debouncer, ...args: Parameters<typeof queueRun>) {
-      insideQueue++;
-      try {
-        return queueRun.apply(this, args);
-      } finally {
-        insideQueue--;
-      }
-    },
-  });
-  const nativeFinally = Bluebird.prototype.finally;
-  vi.spyOn(Bluebird.prototype, "finally").mockImplementation(function (
-    this: Bluebird<unknown>,
-    ...args
-  ) {
-    const result = nativeFinally.apply(this, args);
-    if (insideQueue > 0) operations.push(this, result);
-    return result;
-  });
   const deploy = (slot: number) =>
     track(
       new Promise<void>((resolve, reject) =>
@@ -184,13 +152,17 @@ test("does not reroute a retired explicit profile in the deployment queue", asyn
     expect(deployments).toBe(1);
     second = deploy(2);
     expect(deployments).toBe(1);
-    expect(queues.size).toBe(1);
-    for (const q of queues) {
-      expect(q["mRunning"]).toBe(true);
-      expect(q["mReschedule"]).toBe("immediately");
-      expect(q["mArgs"][1]).toBe(owner.id);
-      expect(q["mCallbacks"]).toHaveLength(1);
-    }
+    const drained = vi.fn();
+    const idle = new Promise<void>((resolve, reject) =>
+      h.api.events.emit("await-activation", (error: Error | null) => {
+        drained([...completions]);
+        if (error) reject(error);
+        else resolve();
+      }),
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(drained).not.toHaveBeenCalled();
+    expect(completions).toEqual([]);
     h.setState((s) => {
       delete s.persistent.profiles[owner.id];
     });
@@ -209,13 +181,8 @@ test("does not reroute a retired explicit profile in the deployment queue", asyn
     expect(completions).toEqual([1, 2]);
     expect(errors).toEqual([]);
     expect(failures).toEqual([]);
-    for (const q of queues) {
-      expect(q["mRunning"]).toBe(false);
-      expect(q["mReschedule"]).toBe("no");
-      expect(q["mArgs"]).toBeUndefined();
-      expect(q["mCallbacks"]).toEqual([]);
-      expect(q["mTimer"]).toBeUndefined();
-    }
+    await idle;
+    expect(drained).toHaveBeenCalledExactlyOnceWith([1, 2]);
     expect(manager.getActiveInstallations()).toEqual([]);
     expect(manager.getActiveInstallationCount()).toBe(0);
     expect(i.mPendingInstalls.size).toBe(0);
@@ -248,8 +215,6 @@ test("does not reroute a retired explicit profile in the deployment queue", asyn
       manager["mDependencyPipelineLimit"]["mEndOfQueue"],
     ]);
     getAllActivators().splice(0, getAllActivators().length, ...activators);
-    if (queueRunDescriptor === undefined) Reflect.deleteProperty(Debouncer.prototype, "run");
-    else Object.defineProperty(Debouncer.prototype, "run", queueRunDescriptor);
     vi.restoreAllMocks();
     resetHarnessRegistries();
     fs.rmSync(root, { recursive: true, force: true });

@@ -5,6 +5,7 @@ import {
   convertGameIdReverse,
   nexusGameId,
 } from "@/extensions/nexus_integration/util/convertGameId";
+import { activeProfile } from "@/extensions/profile_management/selectors";
 import type { IExtensionApi } from "@/types/IExtensionContext";
 import type { IGame } from "@/types/IGame";
 import { ProcessCanceled, UserCanceled } from "@/util/CustomErrors";
@@ -25,6 +26,7 @@ export async function onDownloadRequirement(
   file?: IModFileInfo,
   identity?: IssueAnalyticsIdentity,
 ): Promise<boolean> {
+  const profileId = activeProfile(api.getState())?.id;
   const modLabel = mod.modName || `mod ID ${mod.modId}`;
 
   if (!Number.isInteger(mod.modId) || mod.modId <= 0) {
@@ -102,7 +104,7 @@ export async function onDownloadRequirement(
           api.events.emit<"start-install-download">(
             "start-install-download",
             dlId,
-            { allowAutoEnable: true }, // Auto-enable since user explicitly requested via requirements
+            { allowAutoEnable: true, profileId }, // Auto-enable since user explicitly requested via requirements
             (err, modId) =>
               err !== null || modId === undefined
                 ? reject(err ?? new Error("install did not report a mod id"))

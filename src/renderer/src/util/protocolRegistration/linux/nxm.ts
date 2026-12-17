@@ -19,15 +19,34 @@ export interface ILinuxNxmProtocolRegistrationOptions {
   setAsDefault: boolean;
   executablePath: string;
   appPath: string;
+  userDataPath?: string;
 }
 
 function shellArgument(value: string): string {
   return `"${value.replace(/(["\\$`])/g, "\\$1")}"`;
 }
 
+function canonical(filename: string): string {
+  try {
+    return fs.realpathSync(filename);
+  } catch {
+    return path.resolve(filename);
+  }
+}
+
+function regularFile(filename: string): boolean {
+  try {
+    return fs.lstatSync(filename).isFile();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw err;
+  }
+}
+
 function writeText(filename: string, content: string, mode: number): boolean {
   let changed = true;
   try {
+    if (!fs.lstatSync(filename).isFile()) throw new Error("Invalid desktop launcher path");
     changed = fs.readFileSync(filename, "utf8") !== content;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -47,7 +66,11 @@ function ensureLocalEntry(
   const wrapper = path.join(directory, `${desktopId}.sh`);
   const executable = image ?? options.executablePath;
   const launch =
-    shellArgument(executable) + (development ? " " + shellArgument(options.appPath) : "");
+    shellArgument(executable) +
+    (development ? " " + shellArgument(options.appPath) : "") +
+    (options.userDataPath
+      ? " --user-data " + shellArgument(path.resolve(options.userDataPath))
+      : "");
   const environment = development
     ? [
         "XDG_DATA_DIRS",
@@ -61,7 +84,13 @@ function ensureLocalEntry(
         .map((key) => `export ${key}=${shellArgument(process.env[key]!)}\n`)
         .join("")
     : "";
-  const script = `#!/bin/sh\nunset LD_LIBRARY_PATH\nunset LD_PRELOAD\n${environment}if [ -n "$1" ]; then\n  exec ${launch} --install "$@"\nelse\n  exec ${launch}\nfi\n`;
+  const script = `#!/bin/sh
+unset LD_LIBRARY_PATH LD_PRELOAD APPIMAGE APPDIR
+${environment}case "\${1-}" in
+  [nN][xX][mM]:*) set -- --install "$@" ;;
+esac
+exec ${launch} "$@"
+`;
   const wrapperChanged = writeText(wrapper, script, 0o755);
   let icon = "applications-games";
   const iconPath = path.join(directory, "io.github.CateDesu.NyastraModManager.png");
@@ -81,30 +110,47 @@ function ensureLocalEntry(
 export function registerLinuxNxmProtocolHandler(
   options: ILinuxNxmProtocolRegistrationOptions,
 ): boolean {
+  if (!options.setAsDefault) return false;
   const directory = applicationsDirectory();
-  const candidate = process.env.APPIMAGE;
-  const image = candidate && path.isAbsolute(candidate) ? candidate : undefined;
+  // A browser or editor can pass its own AppImage environment to Nyastra.
+  const { APPIMAGE, APPDIR } = process.env;
+  const image =
+    APPIMAGE &&
+    path.isAbsolute(APPIMAGE) &&
+    APPDIR &&
+    path.isAbsolute(APPDIR) &&
+    canonical(APPDIR) === canonical(path.dirname(options.executablePath))
+      ? APPIMAGE
+      : undefined;
   const development =
     !image && (process.defaultApp === true || process.env.NODE_ENV === "development");
-  const packagedEntry = [
-    directory,
-    "/usr/local/share/applications",
-    "/usr/share/applications",
-  ].find((base) => fs.existsSync(path.join(base, DEB_DESKTOP_ID)));
-  const desktopId = development
-    ? DEV_DESKTOP_ID
-    : !image && packagedEntry
-      ? DEB_DESKTOP_ID
-      : PACKAGE_DESKTOP_ID;
-  if (
-    development ||
-    image ||
-    (!process.env.IS_FLATPAK && !fs.existsSync(path.join(directory, desktopId)) && !packagedEntry)
-  ) {
-    if (ensureLocalEntry(directory, desktopId, options, image, development))
-      refreshDesktopDatabase(directory);
+  const packagedEntry =
+    canonical(options.executablePath) === "/opt/Nyastra's Mod Manager/nyastra-mod-manager" &&
+    [directory, "/usr/local/share/applications", "/usr/share/applications"].some((base) =>
+      regularFile(path.join(base, DEB_DESKTOP_ID)),
+    );
+  let desktopId = PACKAGE_DESKTOP_ID;
+  if (process.env.IS_FLATPAK !== "true") {
+    if (development) desktopId = DEV_DESKTOP_ID;
+    else if (options.userDataPath)
+      desktopId = "io.github.CateDesu.NyastraModManager.profile.desktop";
+    else if (!image && packagedEntry) desktopId = DEB_DESKTOP_ID;
+
+    // Keep the installed menu entry visible when a portable copy handles links.
+    const entry = path.join(directory, desktopId);
+    const installed =
+      desktopId === PACKAGE_DESKTOP_ID &&
+      regularFile(entry) &&
+      !fs
+        .readFileSync(entry, "utf8")
+        .split("\n")
+        .includes(`Exec=/bin/sh ${escapeDesktopExecFilePath(entry + ".sh")} %u`);
+    if (installed && image) desktopId = "io.github.CateDesu.NyastraModManager.AppImage.desktop";
+    if (desktopId !== DEB_DESKTOP_ID && (!installed || image)) {
+      if (ensureLocalEntry(directory, desktopId, options, image, development))
+        refreshDesktopDatabase(directory);
+    }
   }
-  if (!options.setAsDefault) return false;
   const changed = getDefaultUrlSchemeHandler("nxm") !== desktopId;
   if (!setDefaultUrlSchemeHandler("nxm", desktopId))
     throw new Error("Desktop download link registration failed");

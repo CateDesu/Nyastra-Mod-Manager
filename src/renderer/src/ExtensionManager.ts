@@ -2006,13 +2006,12 @@ class ExtensionManager {
   ): Promise<boolean> => {
     log("info", "register protocol", { protocol });
     const scheme = protocol.toLowerCase();
-    const haveToRegister = await registerProtocolHandler({
+    this.mProtocolHandlers[scheme] = callback;
+    return registerProtocolHandler({
       protocol: scheme,
       setAsDefault: def,
       userDataPath: this.commandLineUserData(),
     });
-    this.mProtocolHandlers[scheme] = callback;
-    return haveToRegister;
   };
 
   private registerRepositoryLookup = (

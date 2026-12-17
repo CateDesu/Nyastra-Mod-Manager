@@ -102,6 +102,25 @@ describe("InstallManager optional install routing", () => {
       // of extracting an archive on disk
       h.phaseTracker.ensure(COLLECTION);
 
+      h.setState((s) => {
+        s.persistent.downloads.files.foreign = makeDownload({
+          id: "foreign",
+          game: ["fallout4"],
+          state: "finished",
+          localPath: "opt-a.7z",
+          modInfo: { referenceTag: "opt-a" },
+        });
+      });
+      h.emit("did-finish-download", "foreign", "finished");
+      h.emit("did-finish-download", "foreign", "failed");
+      expect(h.phaseTracker.get(COLLECTION).pendingByPhase.size).toBe(0);
+      expect(
+        h.getState().session.collections.activeSession.mods[modRuleId(optionalRule)].status,
+      ).toBe("downloading");
+      h.setState((s) => {
+        s.settings.profiles.activeProfileId = undefined;
+      });
+
       // a finished collection download fires did-finish-download -> handleDownloadFinished
       h.emit("did-finish-download", "dl-opt", "finished");
 

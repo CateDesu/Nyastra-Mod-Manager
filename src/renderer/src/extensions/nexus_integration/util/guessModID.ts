@@ -6,6 +6,13 @@ import type { IExtensionApi, ILookupResult, IModInfo } from "../../../types/IExt
 import { ProcessCanceled } from "../../../util/CustomErrors";
 import { batchDispatch, truthy } from "../../../util/util";
 import { setDownloadModInfo } from "../../download_management/actions/state";
+import getDownloadGames from "../../download_management/util/getDownloadGames";
+import {
+  downloadDomains,
+  metadataGame,
+  metadataGames,
+  scopeToDomains,
+} from "../../download_management/util/metadataScope";
 import { SITE_ID } from "../../gamemode_management/constants";
 import { gameById } from "../../gamemode_management/selectors";
 import { getGame } from "../../gamemode_management/util/getGame";
@@ -136,64 +143,72 @@ export function fillNexusIdByMD5(
 ): Bluebird<void> {
   const hasValidIds = truthy(mod?.attributes?.modId) && truthy(mod?.attributes?.fileId);
   const isNewestVersion = hasValidIds && mod?.attributes?.newestFileId === mod?.attributes?.fileId;
-  // We're not using the gameId in the query intentionally as we can't
-  //  determine the game based on fileNames of locally imported archives.
+  const state = api.getState();
+  const archive = hasArchive ? state.persistent.downloads.files[mod.archiveId] : undefined;
+  const games = archive ? getDownloadGames(archive) : [];
+  const domains = downloadDomains(state, [gameId, ...games]);
   return api
     .lookupModMeta(
       {
+        gameId,
         fileMD5: mod.attributes?.fileMD5,
         fileName,
         fileSize: mod.attributes?.fileSize,
-        filePath: path.join(downloadPath, fileName),
+        filePath: fileName ? path.join(downloadPath, fileName) : undefined,
       },
       true,
     )
     .then((lookupResults) => {
-      const applicable = lookupResults.reduce((acc, iter) => {
-        const hasUri = truthy(iter.value.sourceURI);
-        const hasMd5Match = iter.value.fileMD5 === mod?.attributes?.fileMD5;
-        if (!hasUri && hasMd5Match && hasValidIds) {
-          // We know this is the mod; we just don't have the URI for it.
-          const game =
-            iter.value.gameId === SITE_ID ? null : gameById(api.store.getState(), gameId);
-          if (!game) {
-            return acc;
+      const applicable = scopeToDomains(lookupResults, domains, state).reduce<ILookupResult[]>(
+        (acc, iter) => {
+          const hasUri = truthy(iter.value.sourceURI);
+          const hasMd5Match = iter.value.fileMD5 === mod?.attributes?.fileMD5;
+          if (
+            !hasUri &&
+            hasMd5Match &&
+            hasValidIds &&
+            (!iter.value.gameId || metadataGame(state, iter.value.gameId) === gameId)
+          ) {
+            // We know this is the mod; we just don't have the URI for it.
+            const game =
+              iter.value.gameId === SITE_ID ? null : gameById(api.store.getState(), gameId);
+            if (!game) {
+              return acc;
+            }
+            const url = nxmModUrl(
+              game,
+              iter.value.gameId,
+              mod.attributes.modId,
+              mod.attributes.fileId,
+            );
+            acc.push({ ...iter, value: { ...iter.value, sourceURI: url } });
+          } else if (hasUri && /^nxm:/i.test(iter.value.sourceURI)) {
+            acc.push(iter);
           }
-          const url = nxmModUrl(
-            game,
-            iter.value.gameId,
-            mod.attributes.modId,
-            mod.attributes.fileId,
-          );
-          acc.push({ ...iter, value: { ...iter.value, sourceURI: url } });
-        } else if (hasUri) {
-          acc.push(iter);
-        }
-        return acc;
-      }, []);
+          return acc;
+        },
+        [],
+      );
       if (applicable.length > 0) {
         const idxProm =
           applicable.length === 1 ? Bluebird.resolve(0) : queryLookupResult(api, applicable);
 
         return idxProm
           .then(async (idx) => {
-            const info: IModInfo = lookupResults[idx].value;
-            if (!info.sourceURI) {
-              // find the applicable entry and use that one as source uri
-              info.sourceURI =
-                applicable.find((iter) => iter.key === lookupResults[idx].key)?.value?.sourceURI ??
-                lookupResults[idx].value.sourceURI;
-            }
+            const info: IModInfo = applicable[idx]?.value;
+            if (!info) return;
             try {
               if (!info.sourceURI) {
                 throw new ProcessCanceled("no source uri");
               }
               const nxmUrl = new NXMUrl(info.sourceURI);
+              const sourceGame = metadataGame(state, nxmUrl.gameId);
               if (mod.state === "installed") {
                 const batched = [
+                  setModAttribute(gameId, mod.id, "source", "nexus"),
                   setModAttribute(gameId, mod.id, "modId", nxmUrl.modId),
                   setModAttribute(gameId, mod.id, "fileId", nxmUrl.fileId),
-                  setModAttribute(gameId, mod.id, "downloadGame", info.gameId),
+                  setModAttribute(gameId, mod.id, "downloadGame", sourceGame),
                 ];
                 // The only way for us to correctly assume the mod's version at this
                 //  point, is if we managed to confirm that the installed mod is the latest fileId.
@@ -207,7 +222,7 @@ export function fillNexusIdByMD5(
                     `${nxmUrl.modId}-(.*?)-\\d{10,}\\.(zip|rar|7z|tar|gz)$`,
                     "i",
                   );
-                  const match = fileName.match(versionRgx);
+                  const match = fileName?.match(versionRgx);
                   if (match) {
                     // Group 1 will contain the version-like string
                     let version = match[1].trim();
@@ -232,25 +247,23 @@ export function fillNexusIdByMD5(
                 }
                 batchDispatch(api.store, batched);
               }
-              if (hasArchive) {
+              if (archive && api.getState().persistent.downloads.files[mod.archiveId] === archive) {
                 batchDispatch(api.store, [
+                  setDownloadModInfo(mod.archiveId, "source", "nexus"),
+                  setDownloadModInfo(mod.archiveId, "nexus.ids.gameId", nxmUrl.gameId),
                   setDownloadModInfo(mod.archiveId, "nexus.ids.modId", nxmUrl.modId),
                   setDownloadModInfo(mod.archiveId, "nexus.ids.fileId", nxmUrl.fileId),
                 ]);
+                if (sourceGame !== games[0]) {
+                  return api.emitAndAwait<"set-download-games">(
+                    "set-download-games",
+                    mod.archiveId,
+                    metadataGames(state, sourceGame, games),
+                  );
+                }
               }
             } catch (err) {
-              // don't use nxm info if parsing failed
-            }
-
-            if (hasArchive) {
-              const downloads = api.getState().persistent.downloads.files;
-
-              if (info.gameId !== downloads[mod.archiveId].game[0]) {
-                return api.emitAndAwait<"set-download-games">("set-download-games", mod.archiveId, [
-                  info.gameId,
-                  ...downloads[mod.archiveId].game,
-                ]);
-              }
+              // Ignore invalid source links.
             }
             return Promise.resolve();
           })

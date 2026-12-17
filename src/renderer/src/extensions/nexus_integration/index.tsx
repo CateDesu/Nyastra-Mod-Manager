@@ -698,8 +698,12 @@ function processAttributes(state: IState, input: any, quick: boolean): PromiseBB
     const fuzzRatio =
       modName !== undefined && fileName !== undefined ? fuzz.ratio(modName, fileName) : 100;
 
-    const gameMode = activeGameId(state);
-    const category = remapCategory(state, nexusModInfo?.category_id, gameId, gameMode);
+    const category = remapCategory(
+      state,
+      nexusModInfo?.category_id,
+      input.download?.game?.[0] ?? gameId,
+      input.installGameId ?? activeGameId(state),
+    );
 
     return {
       modId: input.download?.modInfo?.nexus?.ids?.modId ?? safeParseInt(input.meta?.details?.modId),
@@ -982,11 +986,14 @@ function once(api: IExtensionApi, callbacks: Array<(nexus: NexusT) => void>) {
     // registerProtocol resolves to `true` only when Vortex was not already the
     // default handler and we just registered it — only then do we want to
     // notify the user about the change.
-    const didRegister: boolean = await api.registerProtocol(
-      "nxm",
-      def !== false,
-      nxmProtocol.handleLink,
-    );
+    const didRegister: boolean = await api
+      .registerProtocol("nxm", def !== false, nxmProtocol.handleLink)
+      .catch((err) => {
+        log("warn", "Failed to register desktop download links", {
+          message: getErrorMessageOrDefault(err),
+        });
+        return false;
+      });
     if (didRegister) {
       api.sendNotification({
         type: "info",
@@ -1299,7 +1306,7 @@ function fixIds(api: IExtensionApi, instanceIds: string[]) {
         fileName = download.localPath;
       }
 
-      if (fileName !== undefined) {
+      if (fileName !== undefined && mod?.attributes?.fileMD5 === undefined) {
         const guessed = guessFromFileName(fileName);
         if (guessed !== undefined) {
           if (isDownload) {
@@ -1312,7 +1319,10 @@ function fixIds(api: IExtensionApi, instanceIds: string[]) {
       }
 
       if (mod !== undefined) {
-        const downloadPath = downloadPathForGame(state, gameMode);
+        const downloadPath = downloadPathForGame(
+          state,
+          downloads[mod.archiveId]?.game?.[0] ?? gameMode,
+        );
         const hasArchive = mod.archiveId !== undefined && downloads[mod.archiveId] !== undefined;
 
         if (mod.attributes?.fileMD5 !== undefined) {

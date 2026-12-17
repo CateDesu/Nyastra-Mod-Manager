@@ -3,10 +3,13 @@ import * as path from "path";
 import { createSelector } from "reselect";
 
 import { activeDownloads } from "../extensions/download_management/selectors";
+import { supportsDownload } from "../extensions/download_management/util/metadataScope";
+import { SITE_ID } from "../extensions/gamemode_management/constants";
 import { modsForActiveGame } from "../extensions/mod_management/selectors";
 import { rulePhase } from "../extensions/mod_management/util/rulePhase";
 import type { IModLookupInfo } from "../extensions/mod_management/util/testModReference";
-import testModReference, {
+import {
+  testDownloadReference,
   isOptionalRule,
   isRequiredRule,
 } from "../extensions/mod_management/util/testModReference";
@@ -163,9 +166,18 @@ export const getCollectionModByReference = (
   state: IState,
   lookup: IModLookupInfo,
 ): ICollectionModInstallInfo | undefined => {
-  const mods = getCollectionActiveSessionMods(state);
-
-  return Object.values(mods).find((mod) => {
+  const session = getCollectionActiveSession(state);
+  if (!session) return undefined;
+  const games = lookup.game;
+  if (games?.length && games[0] !== SITE_ID && !supportsDownload(state, games, session.gameId))
+    return undefined;
+  return Object.values(session.mods).find((mod) => {
+    if (
+      games?.[0] === SITE_ID &&
+      mod.rule?.reference?.gameId !== SITE_ID &&
+      !games.includes(session.gameId)
+    )
+      return false;
     // bundled mods ship inside the collection archive and have no resolvable reference, so
     // they are matched by archive file name (lookup.fileName is the download's localPath)
     const isBundled = mod.rule?.extra?.localPath != null;
@@ -173,7 +185,7 @@ export const getCollectionModByReference = (
       return path.basename(mod.rule.extra.localPath) === path.basename(lookup.fileName ?? "");
     }
 
-    return mod.rule?.reference != null && testModReference(lookup, mod.rule.reference);
+    return mod.rule?.reference != null && testDownloadReference(state, lookup, mod.rule.reference);
   });
 };
 

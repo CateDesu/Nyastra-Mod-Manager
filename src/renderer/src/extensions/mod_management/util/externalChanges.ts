@@ -14,7 +14,6 @@ import { ProcessCanceled } from "../../../util/CustomErrors";
 import * as fs from "../../../util/fs";
 import { copyFileAtomic } from "../../../util/fsAtomic";
 import {
-  activeGameId,
   activeProfile,
   getCollectionActiveSession,
   modsForGame,
@@ -49,7 +48,7 @@ async function settleRemovals(operations: PromiseLike<void>[]): Promise<void> {
  */
 async function applyFileActions(
   api: IExtensionApi,
-  profileId: string,
+  gameId: string,
   sourcePath: string,
   outputPath: string,
   lastDeployment: IDeployedFile[],
@@ -184,19 +183,6 @@ async function applyFileActions(
   });
 
   const state = api.store.getState();
-  let gameId: string;
-
-  if (profileId !== undefined) {
-    const profile = profileById(state, profileId);
-    if (profile !== undefined) {
-      gameId = profile.gameId;
-    }
-  }
-
-  if (gameId === undefined) {
-    gameId = activeGameId(state);
-  }
-
   const modIdsBySource = new Map(
     Object.entries(modsForGame(state, gameId)).map(([modId, mod]) => [mod.installationPath, modId]),
   );
@@ -294,7 +280,7 @@ function defaultInternalAction(typeId: string, input: IFileChange): IFileEntry {
 async function checkForExternalChanges(
   api: IExtensionApi,
   activator: IDeploymentMethod,
-  profileId: string,
+  gameId: string,
   stagingPath: string,
   modPaths: { [typeId: string]: string },
   lastDeployment: { [typeId: string]: IDeployedFile[] },
@@ -302,22 +288,13 @@ async function checkForExternalChanges(
   // for each mod type, check if the local files were changed outside vortex
   const changes: { [typeId: string]: IFileChange[] } = {};
   log("debug", "determine external changes");
-  // update mod state again because if the user did have to confirm,
-  // it's more intuitive if we deploy the state at the time he confirmed, not when
-  // the deployment was triggered
-  const state = api.store.getState() as IState;
-
-  const profile = profileById(state, profileId) ?? activeProfile(state);
-  if (profile === undefined) {
-    throw new ProcessCanceled("Profile no longer exists.");
-  }
   for (const typeId of Object.keys(modPaths)) {
     log("debug", "checking external changes", {
       modType: typeId,
       count: lastDeployment[typeId]?.length ?? 0,
     });
     const fileChanges = await activator.externalChanges(
-      profile.gameId,
+      gameId,
       stagingPath,
       modPaths[typeId],
       lastDeployment[typeId],
@@ -342,7 +319,12 @@ export function dealWithExternalChanges(
   // the update-via-replace flow.
   recentChanges?: Set<string>,
 ) {
-  return checkForExternalChanges(api, activator, profileId, stagingPath, modPaths, lastDeployment)
+  const initial = api.store.getState();
+  const profile =
+    profileId === undefined ? activeProfile(initial) : profileById(initial, profileId);
+  if (!profile) return Promise.reject(new ProcessCanceled("Profile no longer exists."));
+  const gameId = profile.gameId;
+  return checkForExternalChanges(api, activator, gameId, stagingPath, modPaths, lastDeployment)
     .then((changes: { [typeId: string]: IFileChange[] }) => {
       const automaticActions: IFileEntry[] = [];
       const userChanges: { [typeId: string]: IFileChange[] } = {};
@@ -395,7 +377,7 @@ export function dealWithExternalChanges(
         try {
           const newLastDeployment = await applyFileActions(
             api,
-            profileId,
+            gameId,
             stagingPath,
             modPaths[typeId],
             lastDeployment[typeId],
@@ -413,7 +395,6 @@ export function dealWithExternalChanges(
             lastDeployment[typeId].length !== previousDeployment.length &&
             state.app?.instanceId !== undefined
           ) {
-            const gameId = profileById(state, profileId)?.gameId ?? activeGameId(state);
             await saveActivation(
               gameId,
               typeId,

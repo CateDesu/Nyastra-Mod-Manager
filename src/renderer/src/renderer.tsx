@@ -148,6 +148,7 @@ import { ApplicationData } from "./applicationData";
 import { FlagsProvider } from "./contexts/FlagsContext";
 import ExtensionManager from "./ExtensionManager";
 import { ExtensionContext } from "./ExtensionProvider";
+import { importArchives } from "./extensions/download_management/util/importArchives";
 import { initializeZoom } from "./extensions/settings_interface/utils/initializeZoom";
 import { FlagService } from "./FlagService";
 import { log } from "./logging";
@@ -688,11 +689,7 @@ async function init(): Promise<ExtensionManager | null> {
       return;
     }
 
-    api.events.emit("import-downloads", [filePath], (dlIds: string[]) => {
-      dlIds.forEach((dlId) => {
-        api.events.emit("start-install-download", dlId);
-      });
-    });
+    importArchives(api, [filePath]);
   }
 
   async function startDownloadFromURL(

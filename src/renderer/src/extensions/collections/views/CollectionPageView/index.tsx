@@ -1049,9 +1049,11 @@ function makeMapStateToProps(): (state: IState, ownProps: ICollectionPageProps) 
       ownProps.profile?.modState ?? EMPTY_MOD_STATE,
     (state: IState, ownProps: ICollectionPageProps) =>
       sessionModsForCollection(state, ownProps.collection?.id),
-    (rules, mods, downloads, modState, sessionMods) => {
+    (state: IState) => state.session.gameMode.known,
+    (_state: IState, ownProps: ICollectionPageProps) => ownProps.profile?.gameId,
+    (rules, mods, downloads, modState, sessionMods, knownGames, gameId) => {
       lastRows = buildCollectionItemRows(
-        { rules: rules ?? [], mods, downloads, modState, sessionMods },
+        { rules: rules ?? [], mods, downloads, modState, sessionMods, knownGames, gameId },
         lastRows,
       );
       return lastRows;

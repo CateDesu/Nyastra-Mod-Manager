@@ -18,8 +18,6 @@ import {
 } from "../../test-utils/builders";
 import type { IExtensionContext } from "../../types/IExtensionContext";
 import { UserCanceled } from "../../util/CustomErrors";
-import type DebouncerType from "../../util/Debouncer";
-import Debouncer from "../../util/Debouncer";
 import * as snapshots from "../analytics/utils/modListSnapshot";
 import { getGame } from "../gamemode_management/util/getGame";
 import hardlinkInit from "../hardlink_activator/index";
@@ -184,33 +182,6 @@ for (const mode of ["success", "cancel", "failure"] as const) {
         order.push("abort");
         return NativePromise.reject(failure);
       });
-    let inQueue = false;
-    const queues = new Set<DebouncerType>();
-    const runNow = Debouncer.prototype.runNow;
-    vi.spyOn(Debouncer.prototype, "runNow").mockImplementation(function (
-      this: DebouncerType,
-      ...args
-    ) {
-      queues.add(this);
-      inQueue = true;
-      try {
-        runNow.apply(this, args);
-      } finally {
-        inQueue = false;
-      }
-    });
-    const finallyMethod = Bluebird.prototype.finally;
-    vi.spyOn(Bluebird.prototype, "finally").mockImplementation(function (
-      this: Bluebird<unknown>,
-      ...args
-    ) {
-      const result = finallyMethod.apply(this, args);
-      if (inQueue) {
-        track(this);
-        track(result);
-      }
-      return result;
-    });
     settle = async () => {
       for (let count = -1; count !== operations.length; ) {
         count = operations.length;
@@ -260,15 +231,11 @@ for (const mode of ["success", "cancel", "failure"] as const) {
       mode === "success" ? [{ deploying: false, checks: [["plugins-changed", 500]] }] : [],
     );
     expect(await NativePromise.all(snapshotResults)).toEqual(mode === "success" ? [undefined] : []);
-    expect(queues.size).toBe(1);
-    for (const q of queues) {
-      expect(q["mRunning"]).toBe(false);
-      expect(q["mReschedule"]).toBe("no");
-      expect(q["mCallbacks"]).toEqual([]);
-      expect(q["mAddCallbacks"]).toEqual([]);
-      expect(q["mArgs"]).toBeUndefined();
-      expect(q["mTimer"]).toBeUndefined();
-    }
+    const settled = await new NativePromise<Error | null>((resolve) =>
+      h.api.events.emit("await-activation", resolve),
+    );
+    expect(settled).toBeNull();
+    expect(completions).toEqual([null]);
     expect(manager.getActiveInstallationCount()).toBe(0);
     expect(i.mPendingInstalls.size).toBe(0);
     expect(manager["mRunningInstalls"].size).toBe(0);

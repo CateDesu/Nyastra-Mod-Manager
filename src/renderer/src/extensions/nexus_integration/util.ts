@@ -64,10 +64,11 @@ import { calcDuration, showError } from "../../util/message";
 import { jsonRequest } from "../../util/network";
 import opn from "../../util/opn";
 import { getPreloadApi, getWindowId } from "../../util/preloadAccess";
-import { activeGameId } from "../../util/selectors";
+import { activeGameId, activeProfile } from "../../util/selectors";
 import { getSafe } from "../../util/storeHelper";
 import { batchDispatch, toPromise, truthy } from "../../util/util";
 import type { RedownloadMode } from "../download_management/types/IDownload";
+import { findExistingArchive } from "../download_management/util/findArchive";
 import { SITE_ID } from "../gamemode_management/constants";
 import { gameById, knownGames } from "../gamemode_management/selectors";
 import modName from "../mod_management/util/modName";
@@ -476,7 +477,7 @@ function startDownloadCollection(
         ),
       ).catch((err) => BluebirdPromise.reject(contextify(err)));
     })
-    .tap((dlId) => api.events.emit("did-download-collection", dlId))
+    .tap((dlId) => api.events.emit("did-download-collection", dlId, activeProfile(state)?.id))
     .catch((err) => {
       err["collectionSlug"] = url.collectionSlug;
       err["revisionNumber"] = revisionInfo?.revisionNumber ?? url.revisionNumber;
@@ -795,7 +796,7 @@ function startDownloadMod(
               fileInfo,
             },
           },
-          fileName ?? nexusFileInfo.name,
+          fileName ?? (typeof nexusFileInfo.name === "string" ? nexusFileInfo.name : undefined),
           (err, downloadId) => (truthy(err) ? reject(contextify(err)) : resolve(downloadId)),
           redownload,
           { allowInstall },
@@ -952,7 +953,7 @@ function startDownloadMod(
           { allowReport: false },
         );
       } else if (err instanceof AlreadyDownloaded) {
-        return err.downloadId;
+        return findExistingArchive(api.getState(), gameId, err, undefined, urlStr);
       } else if (err instanceof UserCanceled) {
         // nop
       } else if (err.code === "UNABLE_TO_VERIFY_LEAF_SIGNATURE") {

@@ -109,7 +109,8 @@ function fixture(homeName = "Home with ' apostrophe") {
   writeFileSync(path.join(source, "version"), "one");
   script(
     path.join(source, "vortex"),
-    "require('node:fs').writeFileSync(process.env.CAPTURE, JSON.stringify(process.argv.slice(2)));",
+    `if (process.env.APPIMAGE || process.env.APPDIR) process.exit(1);
+require("node:fs").writeFileSync(process.env.CAPTURE, JSON.stringify(process.argv.slice(2)));`,
   );
   script(
     path.join(bin, "xdg-mime"),
@@ -292,7 +293,10 @@ test("installed launcher survives extraction removal and passes literal NXM argu
     assert.ok(!readFileSync(f.wrapper, "utf8").includes(f.source));
     rmSync(f.source, { recursive: true });
     const uri = "nXm://game/mods/1/files/2?key='$(touch forbidden)'&expires=3";
-    const launched = spawnSync(f.wrapper, [uri], { env: f.env, encoding: "utf8" });
+    const launched = spawnSync(f.wrapper, [uri], {
+      env: { ...f.env, APPIMAGE: "/parent.AppImage", APPDIR: "/tmp/.mount_parent" },
+      encoding: "utf8",
+    });
     assert.equal(launched.status, 0, launched.stderr);
     assert.deepEqual(JSON.parse(readFileSync(f.env.CAPTURE, "utf8")), ["--install", uri]);
     assert.match(readFileSync(f.desktop, "utf8"), /Exec=env .* %u/);

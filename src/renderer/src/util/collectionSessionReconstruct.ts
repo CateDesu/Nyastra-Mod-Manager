@@ -18,6 +18,7 @@ import {
 import { log } from "../logging";
 import type { ICollectionModInstallInfo } from "../types/collections/ICollectionInstallSession";
 import type { IExtensionApi } from "../types/IExtensionContext";
+import type { IState } from "../types/IState";
 import { modRuleId, reconstructModStatus } from "./collectionInstallSession";
 import { getCollectionActiveSession } from "./collectionInstallSessionSelectors";
 import { batchDispatch } from "./util";
@@ -34,6 +35,8 @@ import { batchDispatch } from "./util";
  */
 export function reconstructSessionMods(params: {
   rules: IModRule[];
+  state?: IState;
+  gameId?: string;
   // keyed by mod id
   mods: Record<string, IMod>;
   // keyed by download id
@@ -44,7 +47,7 @@ export function reconstructSessionMods(params: {
   return Object.fromEntries(
     rules.filter(isDependencyRule).map((rule) => {
       const mod = findModByRef(rule.reference, mods, undefined, ruleInstallSpec(rule));
-      const dlId = findDownloadByRef(rule.reference, downloads);
+      const dlId = findDownloadByRef(rule.reference, downloads, params.state, params.gameId);
       const status = reconstructModStatus(rule, mod, dlId != null ? downloads[dlId] : undefined);
 
       const info: ICollectionModInstallInfo = {
@@ -128,6 +131,8 @@ function applySessionResync(api: IExtensionApi, rules: IModRule[]): number {
   }
 
   const reconstructed = reconstructSessionMods({
+    state,
+    gameId: session.gameId,
     rules,
     mods: state.persistent.mods[session.gameId] ?? {},
     downloads: state.persistent.downloads.files,

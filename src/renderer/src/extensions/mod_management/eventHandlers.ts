@@ -32,6 +32,7 @@ import { batchDispatch, truthy } from "../../util/util";
 import { emitModRemoved } from "../analytics/mixpanel/modChangeAnalytics";
 import type { IDownload } from "../download_management/types/IDownload";
 import getDownloadGames from "../download_management/util/getDownloadGames";
+import { supportsDownload } from "../download_management/util/metadataScope";
 import { SITE_ID } from "../gamemode_management/constants";
 import { getGame } from "../gamemode_management/util/getGame";
 import { getModType } from "../gamemode_management/util/modTypeExtensions";
@@ -742,6 +743,9 @@ function undeployMods(
   // anyway)
   mods = mods.filter((mod) => mod.installationPath !== undefined);
 
+  const state = api.getState();
+  const active = activeProfile(state);
+  const profileId = active?.gameId === gameId ? active.id : lastActiveProfileForGame(state, gameId);
   return undeploy(api, activators, gameId, mods).catch((err) => {
     if (!["ENOENT", "ENOTFOUND"].includes(getErrorCode(err))) {
       throw err;
@@ -763,13 +767,22 @@ function undeployMods(
       )
       .then((result) => {
         if (result.action === "Deploy") {
+          if (profileById(api.getState(), profileId)?.gameId !== gameId) {
+            throw new ProcessCanceled("The deployment profile is no longer available");
+          }
           return new Promise<void>((resolve, reject) => {
-            api.events.emit("deploy-mods", (deployErr) => {
-              if (deployErr !== null) {
-                return reject(deployErr);
-              }
-              return resolve();
-            });
+            api.events.emit(
+              "deploy-mods",
+              (deployErr) => {
+                if (deployErr !== null) {
+                  return reject(deployErr);
+                }
+                return resolve();
+              },
+              profileId,
+              undefined,
+              { failOnError: true },
+            );
           });
         }
       });
@@ -1039,25 +1052,23 @@ export async function onStartInstallDownload(
     if (converted !== id.toLowerCase()) return converted;
     return convertNXMIdReverse(games, id);
   };
-  const useTargetProfile =
-    nexusMod || (options.profileId !== undefined && convertedGameId !== SITE_ID);
+  const useTargetProfile = nexusMod || options.profileId !== undefined;
   const targetGameId = useTargetProfile ? resolveGame(archiveGameId) : convertedGameId;
   const requestedProfile =
     useTargetProfile && options.profileId !== undefined
       ? profileById(state, options.profileId)
       : activeProfile(state);
   const requestedGameId = requestedProfile?.gameId;
-  const compatibleGames = useTargetProfile
-    ? downloadGames.map(resolveGame).filter(truthy)
-    : downloadGames;
-  const authoredCompatibility = games.find((game) => game.id === requestedGameId)?.details
-    ?.compatibleDownloads;
-  const compatible =
-    compatibleGames.includes(requestedGameId) ||
-    (useTargetProfile &&
-      targetGameId !== undefined &&
-      Array.isArray(authoredCompatibility) &&
-      authoredCompatibility.some((id) => resolveGame(id) === targetGameId));
+  const compatible = useTargetProfile
+    ? !!requestedGameId &&
+      (targetGameId === SITE_ID ||
+        supportsDownload(
+          state,
+          downloadGames,
+          requestedGameId,
+          info?.source === "nexus" || nexusIds != null,
+        ))
+    : downloadGames.includes(requestedGameId);
   const forcedGameId = compatible ? requestedGameId : targetGameId;
 
   if (
@@ -1199,11 +1210,11 @@ export async function onStartInstallDownload(
     return profile?.gameId === forcedGameId && profile.pendingRemove !== true;
   };
   const current = api.getState();
+  if (useTargetProfile && (!archiveIsCurrent(current) || !profileIsCurrent(current))) {
+    callback?.(new UserCanceled(), undefined);
+    return;
+  }
   if (nexusMod) {
-    if (!archiveIsCurrent(current) || !profileIsCurrent(current)) {
-      callback?.(new UserCanceled(), undefined);
-      return;
-    }
     if (
       profileId === undefined ||
       current.session.gameMode.disabled?.[forcedGameId] !== undefined ||
@@ -1244,15 +1255,16 @@ export async function onStartInstallDownload(
   const allowAutoDeploy = options.allowAutoEnable !== false;
   const { enable } = current.settings.automation;
   const gamePath = nexusMod ? discoveryByGame(current, forcedGameId)?.path : undefined;
-  const isCurrentAttempt = nexusMod
+  const isCurrentAttempt = useTargetProfile
     ? () => {
         const live = api.getState();
         return (
           archiveIsCurrent(live) &&
           profileIsCurrent(live) &&
-          live.session.gameMode.disabled?.[forcedGameId] === undefined &&
-          knownGames(live).some((game) => game.id === forcedGameId) &&
-          discoveryByGame(live, forcedGameId)?.path === gamePath
+          (!nexusMod ||
+            (live.session.gameMode.disabled?.[forcedGameId] === undefined &&
+              knownGames(live).some((game) => game.id === forcedGameId) &&
+              discoveryByGame(live, forcedGameId)?.path === gamePath))
         );
       }
     : undefined;

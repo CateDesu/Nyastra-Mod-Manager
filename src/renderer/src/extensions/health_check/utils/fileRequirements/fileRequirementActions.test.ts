@@ -201,3 +201,23 @@ describe("installDownloadedFile", () => {
     expect(await installDownloadedFile(makeApi(), DOWNLOADED)).toBe(true);
   });
 });
+
+test.each(["local", "online"])("keeps the original profile during a %s install", async (kind) => {
+  const api = makeApi();
+  const emit = vi.spyOn(api.events, "emit");
+  mockActiveProfile
+    .mockReturnValueOnce({ id: "original", gameId: "skyrimse" } as never)
+    .mockReturnValue({ id: "different", gameId: "other" } as never);
+  expect(
+    await (kind === "local"
+      ? installDownloadedFile(api, DOWNLOADED)
+      : downloadFileRequirement(api, CANDIDATE)),
+  ).toBe(true);
+  expect(emit).toHaveBeenCalledWith(
+    "start-install-download",
+    "dl-1",
+    expect.objectContaining({ profileId: "original" }),
+    expect.any(Function),
+  );
+  expect(mockSetModsEnabled.mock.calls.map((call) => call[1])).toEqual(["original", "original"]);
+});
