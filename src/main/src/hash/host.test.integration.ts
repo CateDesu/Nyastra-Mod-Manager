@@ -22,7 +22,10 @@ vi.mock("electron", () => ({
   ipcRenderer: {
     invoke: async (channel: string, ...args: unknown[]) =>
       structuredClone(
-        await handlers.get(channel)!({ senderFrame: null }, ...structuredClone(args)),
+        await handlers.get(channel)!(
+          { senderFrame: { url: "file:///app/index.html" } },
+          ...structuredClone(args),
+        ),
       ),
   },
 }));

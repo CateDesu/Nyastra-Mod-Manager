@@ -87,7 +87,7 @@ function ensureLocalEntry(
   const script = `#!/bin/sh
 unset LD_LIBRARY_PATH LD_PRELOAD APPIMAGE APPDIR
 ${environment}case "\${1-}" in
-  [nN][xX][mM]:*) set -- --install "$@" ;;
+  [nN][xX][mM]:*) set -- --download "$@" ;;
 esac
 exec ${launch} "$@"
 `;

@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import path from "path";
 import { pathToFileURL } from "url";
 
@@ -492,9 +493,33 @@ class InstallerDialog extends PureComponentEx<IProps, IDialogState> {
       return null;
     }
 
+    const baseDir = path.resolve(installerInfo.dataPath);
+    const imagePath = path.resolve(baseDir, image.replace(/\\/g, path.sep));
+    const rel = path.relative(baseDir, imagePath);
+    if (rel === "" || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
+      return null;
+    }
+
+    let realImagePath: string;
+    try {
+      const realBaseDir = realpathSync(baseDir);
+      realImagePath = realpathSync(imagePath);
+      const realRel = path.relative(realBaseDir, realImagePath);
+      if (
+        realRel === "" ||
+        realRel === ".." ||
+        realRel.startsWith(".." + path.sep) ||
+        path.isAbsolute(realRel)
+      ) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+
     return (
       <ZoomableImage
-        url={pathToFileURL(path.join(installerInfo.dataPath, image)).href}
+        url={pathToFileURL(realImagePath).href}
         className="installer-image"
         overlayClass="installer-zoom"
         container={undefined}

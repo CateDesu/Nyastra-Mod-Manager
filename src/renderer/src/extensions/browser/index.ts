@@ -1,5 +1,6 @@
 import * as url from "url";
 
+import { parseWebUrl } from "@vortex/shared";
 import PromiseBB from "bluebird";
 import { ipcRenderer } from "electron";
 import { generate as shortid } from "shortid";
@@ -55,6 +56,16 @@ function doBrowse(
   subscriptionId: string,
   skippable: boolean,
 ) {
+  const parsed = parseWebUrl(navUrl);
+  if (parsed === null) {
+    api.showErrorNotification(
+      "Failed to download via browser",
+      new Error(`Unsupported URL protocol: ${navUrl}`),
+      { allowReport: false },
+    );
+    return PromiseBB.resolve(null);
+  }
+  navUrl = parsed.href;
   return new PromiseBB<string>((resolve, reject) => {
     lastURL = navUrl;
     subscribe(subscriptionId, "close", (skip: boolean) => {

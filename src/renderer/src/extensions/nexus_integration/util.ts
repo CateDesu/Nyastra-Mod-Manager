@@ -430,8 +430,8 @@ function startDownloadCollection(
   referenceTag?: string,
 ): BluebirdPromise<string> {
   const state: IState = api.getState();
-  const gameId = convertNXMIdReverse(knownGames(state), url.gameId);
-  const pageId = nxmPageId(state, url.gameId);
+  let gameId = convertNXMIdReverse(knownGames(state), url.gameId);
+  let pageId = nxmPageId(state, url.gameId);
   let revisionInfo: Partial<IRevision>;
 
   const revNumber = url.revisionNumber >= 0 ? url.revisionNumber : undefined;
@@ -441,6 +441,17 @@ function startDownloadCollection(
   )
     .then((revision) => {
       revisionInfo = revision;
+      const revisionDomain = revision.collection?.game?.domainName;
+      if (revisionDomain) {
+        if (revisionDomain === "." || revisionDomain === ".." || /[\\/\0]/.test(revisionDomain)) {
+          throw new DataInvalid(`Invalid collection game domain "${revisionDomain}"`);
+        }
+        gameId = convertNXMIdReverse(knownGames(state), revisionDomain);
+        pageId = nxmPageId(state, revisionDomain);
+      }
+      if (!gameId || gameId === "." || gameId === ".." || /[\\/\0]/.test(gameId)) {
+        throw new DataInvalid(`Invalid collection game "${gameId}"`);
+      }
       api.sendNotification({
         id: revision.id.toString(),
         type: "global",

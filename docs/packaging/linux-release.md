@@ -1,27 +1,26 @@
 # Nyastra's Mod Manager Linux testing preview
 
-Version v1.08. This is an independent Linux-only Vortex fork.
+Version v1.09. This is an independent Linux-only Vortex fork.
 
-Nyastra now keeps downloads, updates and collection installs tied to the
-intended game and profile when you switch games. It checks archive identity
-before reusing a file and waits for downloads to finish before installing.
-
-This release also fixes Nexus links opening in the wrong Linux program and
-keeps separate profiles working when several copies of Nyastra are open.
+This release hardens download, collection, archive and extension handling, adds
+default-deny Electron session permissions and stricter in-app browser URL
+guards, routes OS `nxm:` links through download mode, updates `semver`
+dependencies and fixes the Debian package post-install script so
+`chrome-sandbox` permissions are applied cleanly.
 
 The preview bundles 7-Zip 26.06 and Electron 44.11.6 with Node.js 24.22.3.
 The AppImage launcher keeps the current directory out of its default library
 search path.
 
 Source for these binaries:
-https://github.com/CateDesu/Nyastra-Mod-Manager/tree/v2.9.8
+https://github.com/CateDesu/Nyastra-Mod-Manager/tree/v2.9.9
 
 Download the ZIP, extract it and run `./install.sh`. The user installer copies the
 runtime to `~/.local/share/nyastra-mod-manager/app` and registers the menu entry
 and Nexus Mods `nxm:` download links. No separate Node installation is needed.
 AppImage and Debian packages are also provided as testing artifacts.
 
-Both ZIP downloads contain the same v1.08 program. The ZIP named `2.9.8` keeps
+Both ZIP downloads contain the same v1.09 program. The ZIP named `2.9.9` keeps
 update checks working in earlier `linux.3` installations. Earlier `linux.2`
 installations need to install this release to receive update notifications.
 

@@ -274,6 +274,15 @@ export function collectionModToRule(
 
   const installSpec = collectionModInstallSpec(mod);
 
+  if (
+    !mod.domainName ||
+    mod.domainName === "." ||
+    mod.domainName === ".." ||
+    /[\\/\0]/.test(mod.domainName)
+  ) {
+    throw new Error(`Invalid game domain "${mod.domainName}" in collection`);
+  }
+
   const reference: IModReference = {
     description: mod.name,
     fileMD5: refMD5,
@@ -337,7 +346,26 @@ export function collectionModToRule(
   };
 
   if (mod.source.type === "bundle") {
-    res.extra.localPath = path.join("bundled", mod.source.fileExpression);
+    const rawExpr = mod.source.fileExpression ?? "";
+    const portable = rawExpr.replace(/\\/g, "/");
+    const normalized = path.posix.normalize(portable);
+    const joined = path.posix.join("bundled", normalized);
+    const relFromBundled = path.posix.relative("bundled", joined);
+    if (
+      rawExpr === "" ||
+      rawExpr.includes("\0") ||
+      path.posix.isAbsolute(portable) ||
+      path.win32.isAbsolute(rawExpr) ||
+      /^[a-z]:/i.test(rawExpr) ||
+      relFromBundled === "" ||
+      relFromBundled === "." ||
+      relFromBundled === ".." ||
+      relFromBundled.startsWith("../") ||
+      path.posix.isAbsolute(relFromBundled)
+    ) {
+      throw new Error(`Invalid bundled mod path "${rawExpr}" in collection`);
+    }
+    res.extra.localPath = path.join("bundled", relFromBundled);
   }
 
   return res;

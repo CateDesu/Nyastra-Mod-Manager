@@ -210,7 +210,15 @@ class FeedbackResponderDialog extends ComponentEx<IProps, IComponentState> {
   };
 
   private openLink = (evt) => {
-    util.opn(evt.currentTarget.getAttribute("data-link")).catch((err) => null);
+    const raw = evt.currentTarget.getAttribute("data-link");
+    if (!raw) return;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return;
+      util.opn(parsed.href).catch(() => null);
+    } catch {
+      // ignore non-web links
+    }
   };
 
   private renderGithubIssue = (issue: IGithubIssue, idx: number) => {

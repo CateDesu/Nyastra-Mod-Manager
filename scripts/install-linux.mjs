@@ -434,7 +434,7 @@ async function install() {
         `#!/bin/sh
 unset LD_PRELOAD LD_LIBRARY_PATH APPIMAGE APPDIR
 case "\${1-}" in
-  [nN][xX][mM]:*) set -- --install "$@" ;;
+  [nN][xX][mM]:*) set -- --download "$@" ;;
 esac
 exec ${shellQuote(executable)} "$@"
 `,

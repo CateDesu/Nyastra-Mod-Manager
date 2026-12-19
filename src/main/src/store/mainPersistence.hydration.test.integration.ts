@@ -14,12 +14,9 @@ import {
   writePersistedValue,
 } from "./mainPersistence";
 type HydrationResponse = { data: { settings: { window: { width: number } } } };
-type Handle = (event: { senderFrame: null }) => Promise<HydrationResponse>;
-type DiffHandler = (
-  event: { senderFrame: null },
-  hive: string,
-  operations: DiffOperation[],
-) => void;
+type TrustedEvent = { senderFrame: { url: string } };
+type Handle = (event: TrustedEvent) => Promise<HydrationResponse>;
+type DiffHandler = (event: TrustedEvent, hive: string, operations: DiffOperation[]) => void;
 const fixture = vi.hoisted(() => ({
   handles: new Map<string, Handle>(),
   events: new Map<string, DiffHandler>(),
@@ -67,7 +64,7 @@ async function setup() {
   const ipc = initMainPersistence(persist);
   return { persist, ipc, root };
 }
-const event = { senderFrame: null };
+const event: TrustedEvent = { senderFrame: { url: "file:///app/index.html" } };
 it("hydration requested after a queued diff waits for its failure and returns original", async () => {
   const { persist, ipc } = await setup();
   const entered = Promise.withResolvers<void>(),

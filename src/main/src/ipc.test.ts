@@ -12,7 +12,10 @@ type InvokeHandler = (
 // directly and inspect the envelope it returns.
 const handlers = new Map<string, InvokeHandler>();
 
+const mockApp = vi.hoisted(() => ({ isPackaged: false }));
+
 vi.mock("electron", () => ({
+  app: mockApp,
   ipcMain: {
     handle: (channel: string, fn: InvokeHandler) => {
       handlers.set(channel, fn);
@@ -24,10 +27,9 @@ vi.mock("./logging", () => ({ log: vi.fn() }));
 
 import { betterIpcMain } from "./ipc";
 
-// A falsy senderFrame short-circuits assertTrustedSender as trusted, so the test
-// doesn't need to mock the full trusted-sender plumbing.
+// Use a legitimate local renderer frame URL so assertTrustedSender validates it.
 const trustedEvent = {
-  senderFrame: null,
+  senderFrame: { url: "file:///app/index.html" },
 } as unknown as Electron.IpcMainInvokeEvent;
 
 async function callHandler(channel: string): Promise<WireReply<string>> {
@@ -37,7 +39,10 @@ async function callHandler(channel: string): Promise<WireReply<string>> {
 }
 
 describe("betterIpcMain.handle envelope", () => {
-  beforeEach(() => handlers.clear());
+  beforeEach(() => {
+    handlers.clear();
+    mockApp.isPackaged = false;
+  });
 
   it("wraps a successful result in a { data } envelope", async () => {
     betterIpcMain.handle("app:getName", () => "vortex");
@@ -83,5 +88,26 @@ describe("betterIpcMain.handle envelope", () => {
     const rehydrated = deserializeVortexError(result.error);
     expect(rehydrated).toBeInstanceOf(VortexError);
     expect(rehydrated.data.kind).toBe("user-canceled");
+  });
+
+  it("rejects localhost http senders when packaged while allowing them in dev", async () => {
+    betterIpcMain.handle("app:getName", () => "vortex");
+    const fn = handlers.get("app:getName")!;
+    const localhostEvent = {
+      senderFrame: { url: "http://localhost:3000/" },
+    } as unknown as Electron.IpcMainInvokeEvent;
+
+    const devResult = await fn(localhostEvent);
+    expect(devResult.error).toBeUndefined();
+    expect(devResult.data).toBe("vortex");
+
+    mockApp.isPackaged = true;
+    const packagedResult = await fn(localhostEvent);
+    expect(packagedResult.error?.message).toContain("URL is not a trusted protocol");
+
+    const missingFrameResult = await fn({
+      senderFrame: null,
+    } as unknown as Electron.IpcMainInvokeEvent);
+    expect(missingFrameResult.error?.message).toContain("IPC sender frame is missing");
   });
 });

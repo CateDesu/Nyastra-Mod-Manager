@@ -298,7 +298,7 @@ test("installed launcher survives extraction removal and passes literal NXM argu
       encoding: "utf8",
     });
     assert.equal(launched.status, 0, launched.stderr);
-    assert.deepEqual(JSON.parse(readFileSync(f.env.CAPTURE, "utf8")), ["--install", uri]);
+    assert.deepEqual(JSON.parse(readFileSync(f.env.CAPTURE, "utf8")), ["--download", uri]);
     assert.match(readFileSync(f.desktop, "utf8"), /Exec=env .* %u/);
   } finally {
     f.clean();
@@ -315,7 +315,7 @@ test("desktop launchers preserve quotes, backslashes and shell characters", asyn
     assert.equal(launched.status, 0, launched.stderr);
     for (let attempt = 0; attempt < 100 && !existsSync(f.env.CAPTURE); attempt++)
       await setTimeout(25);
-    assert.deepEqual(JSON.parse(readFileSync(f.env.CAPTURE, "utf8")), ["--install", uri]);
+    assert.deepEqual(JSON.parse(readFileSync(f.env.CAPTURE, "utf8")), ["--download", uri]);
   } finally {
     f.clean();
   }

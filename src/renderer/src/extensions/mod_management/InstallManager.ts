@@ -2,6 +2,7 @@
  * @see docs/mod-management/collections.md - For collections & phased installation documentation
  */
 
+import { lstat, realpath } from "node:fs/promises";
 import * as os from "os";
 import * as path from "path";
 
@@ -20,6 +21,105 @@ import type { IHashResult, ILookupResult, IRule } from "modmeta-db";
 import Zip from "node-7z";
 import type * as Redux from "redux";
 import { generate as shortid } from "shortid";
+
+const ALLOWED_OVERRIDE_INSTRUCTION_TYPES = new Set(["copy", "mkdir", "setmodtype"]);
+
+function isConfinedPath(root: string, target: string, allowEqual: boolean): boolean {
+  const rel = path.relative(root, target);
+  if (rel === "") return allowEqual;
+  return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+}
+
+async function assertRealPathConfined(
+  root: string,
+  target: string,
+  allowEqual: boolean,
+  label: string,
+): Promise<void> {
+  const [realRoot, realTarget] = await Promise.all([realpath(root), realpath(target)]);
+  if (!isConfinedPath(realRoot, realTarget, allowEqual)) {
+    throw new ProcessCanceled(`${label} escapes allowed directory`);
+  }
+}
+
+async function assertExistingAncestorsConfined(
+  root: string,
+  target: string,
+  label: string,
+): Promise<void> {
+  const resolvedRoot = path.resolve(root);
+  const resolvedTarget = path.resolve(target);
+  if (!isConfinedPath(resolvedRoot, resolvedTarget, true)) {
+    throw new ProcessCanceled(`${label} escapes allowed directory`);
+  }
+  const rootStat = await lstat(resolvedRoot).catch((err) =>
+    getErrorCode(err) === "ENOENT" ? undefined : Promise.reject(err),
+  );
+  if (rootStat === undefined) return;
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new ProcessCanceled(`${label} root is not a real directory`);
+  }
+  const realRoot = await realpath(resolvedRoot);
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  if (rel === "") return;
+  let current = resolvedRoot;
+  for (const segment of rel.split(path.sep)) {
+    current = path.join(current, segment);
+    const statResult = await lstat(current).catch((err) =>
+      getErrorCode(err) === "ENOENT" ? undefined : Promise.reject(err),
+    );
+    if (statResult === undefined) return;
+    if (statResult.isSymbolicLink()) {
+      throw new ProcessCanceled(`${label} encounters unsupported symbolic link`);
+    }
+    const realCurrent = await realpath(current);
+    if (!isConfinedPath(realRoot, realCurrent, true)) {
+      throw new ProcessCanceled(`${label} escapes allowed directory`);
+    }
+  }
+}
+
+async function ensureConfinedDir(root: string, target: string, label: string): Promise<void> {
+  const resolvedRoot = path.resolve(root);
+  const resolvedTarget = path.resolve(target);
+  if (!isConfinedPath(resolvedRoot, resolvedTarget, true)) {
+    throw new ProcessCanceled(`${label} escapes allowed directory`);
+  }
+
+  let rootStat = await lstat(resolvedRoot).catch((err) =>
+    getErrorCode(err) === "ENOENT" ? undefined : Promise.reject(err),
+  );
+  if (rootStat === undefined) {
+    await fs.ensureDirAsync(resolvedRoot);
+    rootStat = await lstat(resolvedRoot);
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new ProcessCanceled(`${label} root is not a real directory`);
+  }
+
+  const realRoot = await realpath(resolvedRoot);
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  if (rel === "") return;
+
+  let current = resolvedRoot;
+  for (const segment of rel.split(path.sep)) {
+    current = path.join(current, segment);
+    let currentStat = await lstat(current).catch((err) =>
+      getErrorCode(err) === "ENOENT" ? undefined : Promise.reject(err),
+    );
+    if (currentStat === undefined) {
+      await fs.ensureDirAsync(current);
+      currentStat = await lstat(current);
+    }
+    if (currentStat.isSymbolicLink() || !currentStat.isDirectory()) {
+      throw new ProcessCanceled(`${label} encounters unsupported path entry`);
+    }
+    const realCurrent = await realpath(current);
+    if (!isConfinedPath(realRoot, realCurrent, true)) {
+      throw new ProcessCanceled(`${label} escapes allowed directory`);
+    }
+  }
+}
 
 /**
  * InstallManager - Handles mod installation with phased collection support.
@@ -1867,7 +1967,7 @@ class InstallManager {
                     return Promise.resolve();
                   }
                 })
-                .then(() => {
+                .then(async () => {
                   checkInstall();
                   // Classify for analytics: existingMod is the prior version (if any),
                   // replacementChoice the name-conflict resolution (variant vs replace).
@@ -1878,7 +1978,26 @@ class InstallManager {
                   );
                   installContext.startInstallCB(modId, installGameId, archiveId, installKind);
 
-                  destinationPath = path.join(this.mGetInstallPath(installGameId), modId);
+                  const installRoot = path.resolve(this.mGetInstallPath(installGameId));
+                  const candidateDestination = path.resolve(installRoot, modId);
+                  if (
+                    path.dirname(candidateDestination) !== installRoot ||
+                    modId === "" ||
+                    modId === "." ||
+                    modId === ".." ||
+                    /[\\/\0]/.test(modId)
+                  ) {
+                    throw new ProcessCanceled(`Invalid mod installation identifier: "${modId}"`);
+                  }
+                  const candidateStat = await lstat(candidateDestination).catch((err) =>
+                    getErrorCode(err) === "ENOENT" ? undefined : Promise.reject(err),
+                  );
+                  if (candidateStat?.isSymbolicLink()) {
+                    throw new ProcessCanceled(
+                      `Mod installation target cannot be a symbolic link: "${modId}"`,
+                    );
+                  }
+                  destinationPath = candidateDestination;
                   log("info", "installing to", { modId, destinationPath });
                   installContext.setInstallPathCB(modId, destinationPath);
                   tempPath = destinationPath + ".installing";
@@ -1956,17 +2075,32 @@ class InstallManager {
                     result.instructions = result.instructions.filter(
                       (iter) => iter !== overrideFile,
                     );
-                    const content = await fs.readFileAsync(
-                      path.join(tempPath, overrideFile.source),
-                      "utf8",
+                    const overridePath = path.join(tempPath, overrideFile.source);
+                    const overrideStat = await lstat(overridePath);
+                    if (overrideStat.isSymbolicLink()) {
+                      throw new ProcessCanceled(
+                        "Override instructions file cannot be a symbolic link",
+                      );
+                    }
+                    await assertRealPathConfined(
+                      tempPath,
+                      overridePath,
+                      false,
+                      "Override instructions",
                     );
+                    const content = await fs.readFileAsync(overridePath, "utf8");
                     checkInstall();
-                    const rawInstructions: IInstruction[] = JSON.parse(content);
+                    const rawInstructions: unknown = JSON.parse(content);
 
-                    // filter out any instructions that could potentially be malicious.
-                    const overrideInstructions: IInstruction[] = rawInstructions.filter(
-                      (iter) => !["generatefile", "unsupported", "error"].includes(iter.type),
-                    );
+                    // Allowlist only layout instructions from untrusted archive metadata.
+                    const overrideInstructions: IInstruction[] = Array.isArray(rawInstructions)
+                      ? rawInstructions.filter(
+                          (iter): iter is IInstruction =>
+                            iter != null &&
+                            typeof iter === "object" &&
+                            ALLOWED_OVERRIDE_INSTRUCTION_TYPES.has((iter as IInstruction).type),
+                        )
+                      : [];
                     return {
                       instructions: result.instructions,
                       overrideInstructions,
@@ -4699,8 +4833,12 @@ class InstallManager {
     });
   }
 
-  private validateInstructions(instructions: IInstruction[]): IInvalidInstruction[] {
+  private validateInstructions(
+    instructions: IInstruction[],
+    tempPath?: string,
+  ): IInvalidInstruction[] {
     const errors: IInvalidInstruction[] = [];
+    const resolvedTempPath = tempPath ? path.resolve(tempPath) : undefined;
     const confined = (value: string, leadingSeparator: boolean): boolean => {
       const portable = value.replace(/\\/g, "/");
       // Nested FOMOD destinations may start with one separator.
@@ -4742,6 +4880,21 @@ class InstallManager {
           type: instruction.type,
           error: `invalid source path: "${instruction.source}"`,
         });
+      }
+      if (instruction.type === "submodule") {
+        const subPath = instruction.path;
+        if (
+          typeof subPath !== "string" ||
+          subPath.length === 0 ||
+          subPath.includes("\0") ||
+          (resolvedTempPath !== undefined &&
+            !isConfinedPath(resolvedTempPath, path.resolve(subPath), false))
+        ) {
+          errors.push({
+            type: instruction.type,
+            error: `invalid submodule path: "${subPath}"`,
+          });
+        }
       }
     }
     return errors;
@@ -4809,9 +4962,11 @@ class InstallManager {
     destinationPath: string,
     checkInstall: () => void = () => {},
   ): Promise<void> {
+    if (instructions.length === 0) return;
     for (const instruction of instructions) {
       checkInstall();
-      await fs.ensureDirAsync(path.join(destinationPath, instruction.destination));
+      const targetDir = path.join(destinationPath, instruction.destination);
+      await ensureConfinedDir(destinationPath, targetDir, "Install directory");
     }
   }
 
@@ -4820,10 +4975,18 @@ class InstallManager {
     destinationPath: string,
     checkInstall: () => void = () => {},
   ): Promise<void> {
+    if (generatefile.length === 0) return;
     for (const gen of generatefile) {
       checkInstall();
       const outputPath = path.join(destinationPath, gen.destination);
-      await fs.ensureDirAsync(path.dirname(outputPath));
+      const outputDir = path.dirname(outputPath);
+      await ensureConfinedDir(destinationPath, outputDir, "Generated file");
+      const existingStat = await lstat(outputPath).catch((err) =>
+        getErrorCode(err) === "ENOENT" ? undefined : Promise.reject(err),
+      );
+      if (existingStat?.isSymbolicLink()) {
+        throw new ProcessCanceled(`Generated file target is a symbolic link: "${gen.destination}"`);
+      }
       checkInstall();
       const mode = await fs.statAsync(outputPath).then(
         (stats) => stats.mode & 0o777,
@@ -4846,7 +5009,7 @@ class InstallManager {
               return fs.renameAsync(temporary, outputPath);
             }),
         {
-          tmpdir: path.dirname(outputPath),
+          tmpdir: outputDir,
           template: `${path.basename(outputPath)}.XXXXXX.tmp`,
           discardDescriptor: true,
         },
@@ -4865,9 +5028,17 @@ class InstallManager {
     unattended: boolean,
     details: IInstallationDetails,
     checkInstall: () => void = () => {},
+    parentTempPath?: string,
   ): Promise<void> {
     for (const mod of submodule) {
       checkInstall();
+      const subStat = await lstat(mod.path);
+      if (subStat.isSymbolicLink()) {
+        throw new ProcessCanceled(`Submodule archive cannot be a symbolic link: "${mod.path}"`);
+      }
+      if (parentTempPath !== undefined) {
+        await assertRealPathConfined(parentTempPath, mod.path, false, "Submodule archive");
+      }
       const tempPath = destinationPath + "." + shortid() + ".installing";
       log("debug", "install submodule", {
         modPath: mod.path,
@@ -5001,11 +5172,12 @@ class InstallManager {
       {},
     );
 
-    return Promise.resolve(fs.ensureDirAsync(path.join(destinationPath, INI_TWEAKS_PATH)))
+    const tweaksDir = path.join(destinationPath, INI_TWEAKS_PATH);
+    return Promise.resolve(ensureConfinedDir(destinationPath, tweaksDir, "INI tweak directory"))
       .then(() =>
         mapWithConcurrency(
           Object.keys(byDest),
-          (destination) => {
+          async (destination) => {
             checkInstall();
             const bySection: { [section: string]: IInstruction[] } = byDest[destination].reduce(
               (prev: { [section: string]: IInstruction[] }, value) => {
@@ -5025,9 +5197,16 @@ class InstallManager {
 
             const basename = path.basename(destination, path.extname(destination));
             const tweakId = `From Installer [${basename}].ini`;
+            const tweakPath = path.join(tweaksDir, tweakId);
+            const existingTweak = await lstat(tweakPath).catch((err) =>
+              getErrorCode(err) === "ENOENT" ? undefined : Promise.reject(err),
+            );
+            if (existingTweak?.isSymbolicLink()) {
+              throw new ProcessCanceled(`INI tweak target is a symbolic link: "${tweakId}"`);
+            }
             api.store.dispatch(setINITweakEnabled(gameId, modId, tweakId, true));
 
-            return fs.writeFileAsync(path.join(destinationPath, INI_TWEAKS_PATH, tweakId), content);
+            return fs.writeFileAsync(tweakPath, content);
           },
           16,
         ),
@@ -5142,7 +5321,7 @@ class InstallManager {
       }
     }
 
-    const invalidInstructions = this.validateInstructions(finalInstructions);
+    const invalidInstructions = this.validateInstructions(finalInstructions, tempPath);
     if (invalidInstructions.length > 0) {
       const game = getGame(gameId);
       // we can also get here with invalid instructions from scripted installers
@@ -5257,6 +5436,7 @@ class InstallManager {
           unattended,
           details,
           checkInstall,
+          tempPath,
         );
       })
       .then(() => {
@@ -6315,12 +6495,42 @@ class InstallManager {
       this.mBundledArchives.set(dep, { downloadId, download, archivePath });
       return downloadId;
     };
-    const importArchive = () =>
-      new Promise<string | undefined>((resolve, reject) => {
+    const stagingRoot = path.resolve(stagingPath);
+    const collectionRoot = path.resolve(stagingRoot, sourceMod.installationPath);
+    const bundledSourcePath = path.resolve(collectionRoot, dep.extra.localPath);
+    if (
+      !isConfinedPath(stagingRoot, collectionRoot, false) ||
+      !isConfinedPath(collectionRoot, bundledSourcePath, false)
+    ) {
+      throw new ProcessCanceled("Bundled dependency path escapes collection directory");
+    }
+    const importArchive = async () => {
+      if (!isCurrentAttempt()) throw new UserCanceled();
+      await assertExistingAncestorsConfined(stagingRoot, collectionRoot, "Collection directory");
+      await assertExistingAncestorsConfined(
+        collectionRoot,
+        bundledSourcePath,
+        "Bundled dependency",
+      );
+      const sourceStat = await lstat(bundledSourcePath).catch((err) =>
+        getErrorCode(err) === "ENOENT" ? undefined : Promise.reject(err),
+      );
+      if (sourceStat !== undefined) {
+        if (sourceStat.isSymbolicLink()) {
+          throw new ProcessCanceled("Bundled dependency cannot be a symbolic link");
+        }
+        await assertRealPathConfined(
+          collectionRoot,
+          bundledSourcePath,
+          false,
+          "Bundled dependency",
+        );
+      }
+      return new Promise<string | undefined>((resolve, reject) => {
         if (!isCurrentAttempt()) return reject(new UserCanceled());
         api.events.emit(
           "import-downloads",
-          [path.join(stagingPath, sourceMod.installationPath, dep.extra.localPath)],
+          [bundledSourcePath],
           (dlIds: string[]) => {
             try {
               const id = dlIds[0];
@@ -6337,6 +6547,7 @@ class InstallManager {
           gameId,
         );
       });
+    };
     return Promise.resolve(fs.statAsync(targetPath)).then(
       () => {
         if (owners.length > 1) {
@@ -8321,12 +8532,17 @@ class InstallManager {
     const ioConcurrency = Math.min(256, Math.max(8, cpuCount * 8));
 
     try {
-      // create parent directories
+      await ensureConfinedDir(destinationPath, destinationPath, "Install destination");
+      const realTempPath = await realpath(tempPath).catch((err) =>
+        getErrorCode(err) === "ENOENT" ? undefined : Promise.reject(err),
+      );
+
+      // create parent directories and ensure none resolve outside staging
       await mapWithConcurrency(
         Array.from(dirs),
-        (d) => {
+        async (d) => {
           checkInstall();
-          return fs.ensureDirAsync(d);
+          await ensureConfinedDir(destinationPath, d, "Install destination");
         },
         dirConcurrency,
       );
@@ -8336,6 +8552,31 @@ class InstallManager {
         jobs,
         async (job) => {
           checkInstall();
+          const srcStat = await lstat(job.src).catch((err) =>
+            getErrorCode(err) === "ENOENT" ? undefined : Promise.reject(err),
+          );
+          if (srcStat !== undefined) {
+            if (srcStat.isSymbolicLink()) {
+              throw new ProcessCanceled(`Archive contains unsupported symbolic link: "${job.rel}"`);
+            }
+            if (!srcStat.isFile()) {
+              throw new ProcessCanceled(`Archive copy source must be a regular file: "${job.rel}"`);
+            }
+            if (realTempPath !== undefined) {
+              const realSrc = await realpath(job.src);
+              if (!isConfinedPath(realTempPath, realSrc, false)) {
+                throw new ProcessCanceled(
+                  `Archive source escapes extraction directory: "${job.rel}"`,
+                );
+              }
+            }
+          }
+          const dstStat = await lstat(job.dst).catch((err) =>
+            getErrorCode(err) === "ENOENT" ? undefined : Promise.reject(err),
+          );
+          if (dstStat?.isSymbolicLink()) {
+            throw new ProcessCanceled(`Install destination is a symbolic link: "${job.rel}"`);
+          }
           try {
             await fs.linkAsync(job.src, job.dst);
           } catch (err) {

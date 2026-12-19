@@ -8,10 +8,18 @@ import type { IDownload } from "../types/IDownload";
 // real name on completion. The UI shows friendlyDownloadName in its place.
 export const TEMP_DOWNLOAD_PREFIX = "__vortex_tmp_";
 
+function hasControlCharacters(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 /** Download names can contain path hints from either server platform. */
 export function normalizeDownloadFileName(fileName: string): string {
   const name = fileName.split(/[\\/]/).at(-1) ?? "";
-  if (name === "" || name === "." || name === ".." || name.includes("\0")) {
+  if (name === "" || name === "." || name === ".." || hasControlCharacters(name)) {
     throw new Error("Invalid download filename");
   }
   return name;

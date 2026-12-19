@@ -38,12 +38,17 @@ for (const option of ["--install", "-i", "--download", "-d"]) {
   });
 }
 
+test("cold launch routes bare nxm URLs through download rather than forced install", () => {
+  const parsed = parseCommandline([electron, program, url], false);
+  expect(parsed.download).toBe(url);
+  expect(parsed.install).toBeUndefined();
+});
+
 for (const args of [
-  [electron, program, url],
   [electron, program, "--install", url],
   ["/fixture/nyastra-mod-manager", "--install", url],
 ]) {
-  test(`cold launch preserves its URL with arguments ${args.slice(0, -1).join(" ")}`, () => {
+  test(`cold launch preserves explicit install URL with arguments ${args.slice(0, -1).join(" ")}`, () => {
     expect(parseCommandline(args, false).install).toBe(url);
   });
 }

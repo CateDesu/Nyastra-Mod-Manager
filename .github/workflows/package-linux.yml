@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: recursive
+          persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
@@ -42,6 +42,12 @@ jobs:
       - name: Package ZIP, AppImage and Debian preview
         run: pnpm --filter @vortex/main run package:nosign --x64
       - run: node scripts/verify-packaged-asar.mjs
+      - name: Check Debian maintainer scripts
+        run: |
+          control=$(mktemp -d)
+          dpkg-deb -e dist/nyastra-*-linux-x64.deb "$control"
+          for script in "$control"/postinst "$control"/postrm; do bash -n "$script"; done
+          grep -Fq "/opt/Nyastra's Mod Manager/chrome-sandbox" "$control/postinst"
       - name: Prepare Electron sandbox on this disposable runner
         run: sudo chown root:root dist/linux-unpacked/chrome-sandbox && sudo chmod 4755 dist/linux-unpacked/chrome-sandbox
       - name: Check packaged startup

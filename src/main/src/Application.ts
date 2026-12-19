@@ -8,7 +8,7 @@ import { DataInvalid, ProcessCanceled, UserCanceled } from "@vortex/shared/error
 import type { AppInitMetadata } from "@vortex/shared/ipc";
 import type { IWindow } from "@vortex/shared/state";
 import { currentStatePath } from "@vortex/shared/state";
-import { app, dialog, ipcMain, protocol } from "electron";
+import { app, dialog, ipcMain, protocol, session } from "electron";
 import contextMenu from "electron-context-menu";
 import * as _ from "lodash";
 import * as semver from "semver";
@@ -28,6 +28,7 @@ import { log, setupLogging, changeLogPath } from "./logging";
 import MainWindow from "./MainWindow";
 import { finishProfileImport } from "./profileImport";
 import { ReloadBudget } from "./reloadBudget";
+import { hardenSession } from "./sessionSecurity";
 import SplashScreen from "./SplashScreen";
 import DuckDBSingleton from "./store/DuckDBSingleton";
 import { flattenState } from "./store/flattenState";
@@ -270,6 +271,9 @@ class Application {
     });
 
     const onReady = () => {
+      hardenSession(session.defaultSession);
+      hardenSession(session.fromPartition("persist:webview"));
+
       let userData = args.userData ?? app.getPath("userData");
       userData = path.join(userData, currentStatePath);
 
@@ -309,6 +313,7 @@ class Application {
       .catch((err: unknown) => log("error", "error starting application", unknownToError(err)));
 
     app.on("web-contents-created", (_event: Electron.Event, contents: Electron.WebContents) => {
+      hardenSession(contents.session);
       contents.on("will-attach-webview", this.attachWebView);
     });
 
@@ -340,6 +345,13 @@ class Application {
     delete webPreferences.preloadURL;
 
     webPreferences.nodeIntegration = false;
+    webPreferences.nodeIntegrationInWorker = false;
+    webPreferences.nodeIntegrationInSubFrames = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    webPreferences.webSecurity = true;
+    webPreferences.allowRunningInsecureContent = false;
+    webPreferences.webviewTag = false;
   };
 
   private genHandleError() {

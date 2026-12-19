@@ -4,7 +4,7 @@ import { pathToFileURL } from "url";
 
 import { getErrorMessageOrDefault, parseWebUrl, PROGRAM_NAME } from "@vortex/shared";
 import type { IWindow } from "@vortex/shared/state";
-import { app, ipcMain, screen, BrowserWindow } from "electron";
+import { app, ipcMain, screen, session, BrowserWindow } from "electron";
 
 import { isQuitting, terminate, terminateAsync } from "./errorHandling";
 import { reportCrash } from "./errorReporting";
@@ -254,21 +254,21 @@ class MainWindow {
       }
     };
 
-    this.mWindow.webContents.session.webRequest.onBeforeSendHeaders(
-      { urls: [...REQUEST_HEADER_FILTER.urls, ...YOUTUBE_HEADER_FILTER.urls] },
-      (details, callback) => {
-        if (new URL(details.url).hostname === "enbdev.com") {
-          details.requestHeaders["User-Agent"] =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/103.0.0.0 Safari/537.36";
-        } else {
-          // Video embeds require a Referer. Electron supports one listener per event.
-          details.requestHeaders["Referer"] = "https://vortex.nexusmods.com";
-        }
-        callback({ requestHeaders: details.requestHeaders });
-      },
-    );
+    const onBeforeSendHeaders = (
+      details: Electron.OnBeforeSendHeadersListenerDetails,
+      callback: (beforeSendResponse: Electron.BeforeSendResponse) => void,
+    ) => {
+      if (new URL(details.url).hostname === "enbdev.com") {
+        details.requestHeaders["User-Agent"] =
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/103.0.0.0 Safari/537.36";
+      } else {
+        // Video embeds require a Referer. Electron supports one listener per event.
+        details.requestHeaders["Referer"] = "https://vortex.nexusmods.com";
+      }
+      callback({ requestHeaders: details.requestHeaders });
+    };
 
-    this.mWindow.webContents.session.on("will-download", (event, item) => {
+    const onWillDownload = (event: Electron.Event, item: Electron.DownloadItem) => {
       // unfortunately we have to deal with these events in the main process even though
       // we'll do the work in the renderer
       if (item.getURL().startsWith("blob:")) {
@@ -296,6 +296,31 @@ class MainWindow {
         event.preventDefault();
         signalUrl(item);
       }
+    };
+
+    const attachSessionHandlers = (targetSession: Electron.Session | undefined) => {
+      if (!targetSession) return () => undefined;
+      targetSession.webRequest.onBeforeSendHeaders(
+        { urls: [...REQUEST_HEADER_FILTER.urls, ...YOUTUBE_HEADER_FILTER.urls] },
+        onBeforeSendHeaders,
+      );
+      targetSession.on("will-download", onWillDownload);
+      return () => {
+        targetSession.off?.("will-download", onWillDownload);
+        targetSession.webRequest.onBeforeSendHeaders(null);
+      };
+    };
+
+    const mainSession = this.mWindow.webContents.session;
+    const webviewSession = session?.fromPartition?.("persist:webview");
+    const detachMainSession = attachSessionHandlers(mainSession);
+    const detachWebviewSession =
+      webviewSession && webviewSession !== mainSession
+        ? attachSessionHandlers(webviewSession)
+        : () => undefined;
+    this.mWindow.once("closed", () => {
+      detachMainSession();
+      detachWebviewSession();
     });
 
     this.mWindow.webContents.setWindowOpenHandler((details) => {
@@ -338,9 +363,22 @@ class MainWindow {
     });
     owner.on("did-attach-webview", (_event, guest) => {
       guest.setWindowOpenHandler(({ url, disposition }) => {
-        owner.send("webview-open-url", guest.id, url, disposition);
+        if (parseWebUrl(url) !== null || /^nxm:\/\//i.test(url)) {
+          owner.send("webview-open-url", guest.id, url, disposition);
+        }
         return { action: "deny" };
       });
+      const guardGuestUrl = (navEvent: Electron.Event, navUrl: string) => {
+        if (
+          navUrl !== "about:blank" &&
+          parseWebUrl(navUrl) === null &&
+          !/^nxm:\/\//i.test(navUrl)
+        ) {
+          navEvent.preventDefault();
+        }
+      };
+      guest.on("will-navigate", guardGuestUrl);
+      guest.on("will-redirect", guardGuestUrl);
     });
 
     this.initEventHandlers();

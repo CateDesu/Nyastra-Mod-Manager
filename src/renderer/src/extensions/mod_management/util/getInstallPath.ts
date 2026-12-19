@@ -11,6 +11,9 @@ export function getInstallPathPattern(pattern: string): string {
 }
 
 export function resolveInstallPath(input: string, gameId: string) {
+  if (gameId === "" || gameId === "." || gameId === ".." || /[\\/\0]/.test(gameId)) {
+    throw new Error(`Invalid game identifier for install path: "${gameId}"`);
+  }
   const formatKeys = makeCI({
     userdata: getVortexPath("userData"),
     username: os.userInfo().username,

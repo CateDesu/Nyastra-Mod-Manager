@@ -85,6 +85,28 @@ export async function download<T>(
     headers: {
       "User-Agent": options?.userAgent,
     },
+    hooks: {
+      beforeRedirect: [
+        (updatedOptions, response) => {
+          const nextUrl =
+            updatedOptions.url instanceof URL
+              ? updatedOptions.url
+              : updatedOptions.url
+                ? new URL(updatedOptions.url)
+                : undefined;
+          if (!nextUrl || (nextUrl.protocol !== "https:" && nextUrl.protocol !== "http:")) {
+            throw new Error(
+              `Refusing redirect to unsupported protocol: ${nextUrl?.protocol ?? "unknown"}`,
+            );
+          }
+          if (response.url.startsWith("https:") && nextUrl.protocol !== "https:") {
+            throw new Error(
+              `Refusing insecure redirect downgrade from HTTPS to ${nextUrl.protocol}`,
+            );
+          }
+        },
+      ],
+    },
   } satisfies ExtendOptions);
 
   let resolved: NormalizedResource;

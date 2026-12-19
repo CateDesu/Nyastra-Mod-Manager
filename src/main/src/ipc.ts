@@ -7,7 +7,7 @@ import type {
   MainCallbackChannels,
   WireReply,
 } from "@vortex/shared/ipc";
-import { ipcMain, type WebContents } from "electron";
+import { app, ipcMain, type WebContents } from "electron";
 
 import { log } from "./logging";
 
@@ -194,7 +194,7 @@ function assertTrustedSender(event: Electron.IpcMainEvent | Electron.IpcMainInvo
   // NOTE(erri120): https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages
 
   const { senderFrame } = event;
-  if (!senderFrame) return;
+  if (!senderFrame) throw new Error("IPC sender frame is missing");
 
   const rawUrl = senderFrame.url;
   const url = parseURL(rawUrl);
@@ -212,7 +212,7 @@ function isTrustedProtocol(url: URL): boolean {
   if (protocol === "file:") return true;
 
   // only trust http(s) for dev server
-  if (protocol === "http:" || url.protocol === "https:") {
+  if (!app?.isPackaged && (protocol === "http:" || protocol === "https:")) {
     return allowedHosts.has(url.hostname) && url.port !== "";
   }
 

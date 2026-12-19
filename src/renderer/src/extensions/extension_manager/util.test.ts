@@ -64,6 +64,26 @@ describe("downloadAndInstallExtension", () => {
     );
   });
 
+  it("refuses externally initiated extension installs while the catalog is unavailable", async () => {
+    vi.mocked(fetchExtensionList).mockRejectedValueOnce(new Error("offline"));
+    const harness = makeApiHarness();
+    const emitAndAwait = vi.fn(async () => ["dl-1"]);
+    harness.api.emitAndAwait = emitAndAwait as unknown as IExtensionApi["emitAndAwait"];
+    harness.api.showDialog = vi.fn(async () => ({
+      action: "Close",
+      input: {},
+    })) as unknown as IExtensionApi["showDialog"];
+
+    expect(
+      await downloadAndInstallExtension(harness.api, {
+        name: "Pending",
+        modId: 196,
+        fileId: 9999,
+      }),
+    ).toBe(false);
+    expect(emitAndAwait).not.toHaveBeenCalled();
+  });
+
   it("resolves the file id from the catalog when the download info only carries a mod id", async () => {
     vi.mocked(fetchExtensionList).mockResolvedValueOnce([
       makeAvailableExtension({ name: "Game: Cyberpunk 2077", modId: 196, fileId: 9 }),
@@ -106,6 +126,53 @@ describe("downloadAndInstallExtension", () => {
     });
 
     expect(result).toBe(false);
+    expect(emitAndAwait).not.toHaveBeenCalled();
+  });
+
+  it("pins file id to the reviewed catalog entry instead of trusting an external override", async () => {
+    vi.mocked(fetchExtensionList).mockResolvedValueOnce([
+      makeAvailableExtension({ name: "Game: Cyberpunk 2077", modId: 196, fileId: 9 }),
+    ]);
+
+    const harness = makeApiHarness({
+      downloads: { "dl-1": makeDownload({ id: "dl-1", localPath: "cyberpunk.7z" }) },
+    });
+    const emitAndAwait = vi.fn(async () => ["dl-1"]);
+    harness.api.emitAndAwait = emitAndAwait as unknown as IExtensionApi["emitAndAwait"];
+
+    const result = await downloadAndInstallExtension(harness.api, {
+      name: "Pending",
+      modId: 196,
+      fileId: 9999,
+    });
+
+    expect(result).toBe(true);
+    expect(emitAndAwait).toHaveBeenCalledWith(
+      "nexus-download",
+      "site",
+      196,
+      9,
+      expect.any(String),
+      false,
+    );
+  });
+
+  it("rejects unlisted extensions when the catalog loads", async () => {
+    const harness = makeApiHarness();
+    const emitAndAwait = vi.fn(async () => ["dl-1"]);
+    harness.api.emitAndAwait = emitAndAwait as unknown as IExtensionApi["emitAndAwait"];
+    harness.api.showDialog = vi.fn(async () => ({
+      action: "Close",
+      input: {},
+    })) as unknown as IExtensionApi["showDialog"];
+
+    expect(
+      await downloadAndInstallExtension(harness.api, {
+        name: "Unlisted",
+        modId: 999,
+        fileId: 123,
+      }),
+    ).toBe(false);
     expect(emitAndAwait).not.toHaveBeenCalled();
   });
 });

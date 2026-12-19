@@ -18,7 +18,6 @@ import type { IActionDefinition } from "../../../../types/IActionDefinition";
 import type { IDialogResult } from "../../../../types/IDialog";
 import type { IExtensionApi } from "../../../../types/IExtensionContext";
 import type { TFunction as TFunctionApi } from "../../../../util/i18n";
-import opn from "../../../../util/opn";
 import * as selectors from "../../../../util/selectors";
 import { Campaign, nexusModsURL, Section } from "../../../../util/util";
 import { updateCollectionInfo } from "../../actions/persistent";
@@ -123,7 +122,7 @@ function CommentButton(props: ICommentButtonProps) {
   const click = React.useCallback(() => {
     if (collection?.["commentLink"] !== undefined) {
       context.api.events.emit("analytics-track-click-event", "Collections", "Comments");
-      opn(collection["commentLink"]);
+      window.api.shell.openUrl(collection["commentLink"]);
     }
   }, [collection]);
 
@@ -421,7 +420,7 @@ class CollectionOverview extends ComponentEx<ICollectionOverviewProps, { selIdx:
         "Collections",
         "View on site Added Collection",
       );
-      opn(
+      window.api.shell.openUrl(
         nexusModsURL(
           [
             collection.game.domainName,
@@ -559,13 +558,13 @@ class CollectionOverview extends ComponentEx<ICollectionOverviewProps, { selIdx:
             {
               label: 'View comments',
               action: () => {
-                opn(revision.collection.commentLink).catch(() => null);
+                window.api.shell.openUrl(revision.collection.commentLink);
               },
             },
             {
               label: 'View bugs',
               action: () => {
-                opn(bugLink).catch(() => null);
+                window.api.shell.openUrl(bugLink);
               },
             },
           ],

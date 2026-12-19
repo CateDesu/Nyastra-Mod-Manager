@@ -1,4 +1,4 @@
-import { unknownToError } from "@vortex/shared";
+import { parseWebUrl, unknownToError } from "@vortex/shared";
 import * as _ from "lodash";
 import { minimatch } from "minimatch";
 import type { ILookupResult, IReference, IRule } from "modmeta-db";
@@ -99,6 +99,15 @@ function browseForDownload(
   });
 }
 
+function normalizeWebUrl(raw: string | undefined): string {
+  const normalized = normalizeUrl(raw ?? "", { defaultProtocol: "https:" });
+  const parsed = parseWebUrl(normalized);
+  if (parsed === null) {
+    throw new Error("Unsupported URL protocol");
+  }
+  return parsed.href;
+}
+
 function lookupDownloadHint(api: IExtensionApi, input: IDownloadHint): Promise<IBrowserResult> {
   if (input === undefined) {
     return Promise.resolve(undefined);
@@ -106,7 +115,7 @@ function lookupDownloadHint(api: IExtensionApi, input: IDownloadHint): Promise<I
 
   if (input.mode === "direct") {
     try {
-      const urlNorm = normalizeUrl(input.url ?? "", { defaultProtocol: "https:" });
+      const urlNorm = normalizeWebUrl(input.url);
       return Promise.resolve({ url: urlNorm });
     } catch (err) {
       return Promise.reject(
@@ -116,7 +125,7 @@ function lookupDownloadHint(api: IExtensionApi, input: IDownloadHint): Promise<I
   } else if (input.mode === "browse" || (input.mode === "manual" && input.url)) {
     let urlNorm: string;
     try {
-      urlNorm = normalizeUrl(input.url ?? "", { defaultProtocol: "https:" });
+      urlNorm = normalizeWebUrl(input.url);
     } catch (err) {
       return Promise.reject(
         new NotFound(`Invalid url set for external dependency: "${input.url ?? "<unset>"}"`),

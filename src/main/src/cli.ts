@@ -226,7 +226,7 @@ export function parseCommandline(argv: string[], electronIsShitHack: boolean): I
   argv = argv.flatMap((argument, index) =>
     /^nxm:\/\//i.test(argument) &&
     !["--install", "-i", "--download", "-d"].includes(argv[index - 1] ?? "")
-      ? ["--install", argument]
+      ? ["--download", argument]
       : [argument],
   );
 

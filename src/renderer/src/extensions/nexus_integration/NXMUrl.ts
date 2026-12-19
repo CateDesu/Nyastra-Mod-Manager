@@ -44,6 +44,15 @@ class NXMUrl {
       throw new DataInvalid('invalid nxm url "' + input + '"');
     }
 
+    if (
+      parsed.hostname === "" ||
+      parsed.hostname === "." ||
+      parsed.hostname === ".." ||
+      /[\\/\0]/.test(parsed.hostname)
+    ) {
+      throw new DataInvalid('invalid nxm url "' + input + '"');
+    }
+
     this.mGameId = parsed.hostname;
     const matches = parsed.pathname.match(sUrlExpression);
     const collMatches = parsed.pathname.match(sCollectionUrlExpression);

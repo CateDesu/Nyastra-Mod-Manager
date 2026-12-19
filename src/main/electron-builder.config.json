@@ -96,6 +96,7 @@
   "buildDependenciesFromSource": false,
   "npmRebuild": false,
   "deb": {
+    "afterInstall": "../../../scripts/deb-after-install.sh",
     "desktop": {
       "Icon": "/opt/Nyastra's Mod Manager/nyastra.png",
       "StartupWMClass": "nyastra-mod-manager"

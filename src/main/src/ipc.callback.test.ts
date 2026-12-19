@@ -80,10 +80,11 @@ test("a reply must match its renderer and request and releases listeners on succ
   const result = { data: { pong: "pong" } };
   sender.emit("did-start-navigation", { isMainFrame: false, isSameDocument: false });
   sender.emit("did-start-navigation", { isMainFrame: true, isSameDocument: true });
-  ipcMain.emit("callback:example:ping", { sender: { id: 8 } }, 12, result);
-  ipcMain.emit("callback:example:ping", { sender }, 13, result);
+  const senderFrame = { url: "file:///app/index.html" };
+  ipcMain.emit("callback:example:ping", { sender: { id: 8 }, senderFrame }, 12, result);
+  ipcMain.emit("callback:example:ping", { sender, senderFrame }, 13, result);
   expect(ipcMain.listenerCount("callback:example:ping")).toBe(1);
-  ipcMain.emit("callback:example:ping", { sender }, 12, result);
+  ipcMain.emit("callback:example:ping", { sender, senderFrame }, 12, result);
   await expect(pending).resolves.toEqual(result.data);
   expect(ipcMain.listenerCount("callback:example:ping")).toBe(0);
   expect(sender.eventNames()).toEqual([]);

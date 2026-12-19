@@ -115,7 +115,7 @@ This is a list of all modules leaked by Vortex to extensions. Any module listed 
 | resolve | 1.22.11 |
 | rimraf | 2.6.2 |
 | sass | 1.101.0 |
-| semver | 7.7.4 |
+| semver | 7.8.6 |
 | shortid | 2.2.17 |
 | simple-vdf | 1.1.3 |
 | source-map-support | 0.5.21 |

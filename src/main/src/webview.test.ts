@@ -10,11 +10,19 @@ const { handlers, windows, views, MockView, initialLoad } = vi.hoisted(() => {
   const views: MockView[] = [];
   const initialLoad = vi.fn(() => Promise.resolve());
   class MockView {
+    windowOpenHandler:
+      | ((details: { url: string; disposition: string }) => { action: string })
+      | undefined;
     webContents = Object.assign(new EventEmitter(), {
       id: views.length + 100,
       loadURL: vi.fn(() => initialLoad()),
       isDestroyed: vi.fn(() => false),
       close: vi.fn(() => this.webContents.emit("destroyed")),
+      setWindowOpenHandler: vi.fn(
+        (handler: (details: { url: string; disposition: string }) => { action: string }) => {
+          this.windowOpenHandler = handler;
+        },
+      ),
     });
     setBackgroundColor = vi.fn();
     setBounds = vi.fn();
@@ -192,4 +200,61 @@ it("rejects existing web contents that could bypass browser preferences", async 
     "Existing web contents",
   );
   expect(views).toHaveLength(0);
+});
+
+it.each(["file:///etc/passwd", "data:text/html,<h1>hi</h1>", "javascript:alert(1)"])(
+  "rejects unsafe browser view URL %s",
+  async (unsafeUrl) => {
+    await expect(call("create", unsafeUrl, "test", false)).rejects.toThrow(
+      "Unsupported browser view URL",
+    );
+    await expect(call("createWithEvents", unsafeUrl, [], undefined)).rejects.toThrow(
+      "Unsupported browser view URL",
+    );
+    expect(views).toHaveLength(0);
+
+    const id = await call("create", "about:blank", "test", false);
+    await expect(call("updateURL", id, unsafeUrl)).rejects.toThrow("Unsupported browser view URL");
+  },
+);
+
+it("denies popups, forwards web new-window events, and blocks unsafe guest navigations", async () => {
+  const id = await call("createWithEvents", "https://example.com", ["new-window"], undefined);
+  const view = views[0]!;
+  expect(view.windowOpenHandler).toBeDefined();
+
+  expect(
+    view.windowOpenHandler!({
+      url: "https://downloads.example.com/mod.zip",
+      disposition: "new-window",
+    }),
+  ).toEqual({ action: "deny" });
+  expect(sender.send).toHaveBeenCalledWith(
+    `view-${id}-new-window`,
+    JSON.stringify(["https://downloads.example.com/mod.zip", "", "new-window"]),
+  );
+
+  sender.send.mockClear();
+  expect(view.windowOpenHandler!({ url: "file:///etc/passwd", disposition: "new-window" })).toEqual(
+    {
+      action: "deny",
+    },
+  );
+  expect(sender.send).not.toHaveBeenCalled();
+
+  const unsafeNav = { preventDefault: vi.fn() };
+  view.webContents.emit("will-navigate", unsafeNav, "file:///etc/passwd");
+  expect(unsafeNav.preventDefault).toHaveBeenCalledOnce();
+
+  const unsafeRedirect = { preventDefault: vi.fn() };
+  view.webContents.emit("will-redirect", unsafeRedirect, "file:///etc/passwd");
+  expect(unsafeRedirect.preventDefault).toHaveBeenCalledOnce();
+
+  const webNav = { preventDefault: vi.fn() };
+  view.webContents.emit("will-navigate", webNav, "https://example.com/next");
+  expect(webNav.preventDefault).not.toHaveBeenCalled();
+
+  const nxmNav = { preventDefault: vi.fn() };
+  view.webContents.emit("will-navigate", nxmNav, "nxm://game/mods/1/files/2");
+  expect(nxmNav.preventDefault).not.toHaveBeenCalled();
 });

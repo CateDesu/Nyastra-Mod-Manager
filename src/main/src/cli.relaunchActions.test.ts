@@ -77,7 +77,7 @@ for (const { option, key, value } of actions) {
 for (const bare of [url, url.replace("nxm", "NXM")]) {
   test(`restart consumes the bare ${bare} action without swallowing storage`, () => {
     const argv = ["/fixture/nyastra-mod-manager", bare, "--user-data", storage];
-    expect(parseCommandline(argv, false).install).toBe(bare);
+    expect(parseCommandline(argv, false).download).toBe(bare);
     const args = restart(argv);
     expect(args).toEqual(["--user-data", storage]);
     const parsed = parseCommandline([argv[0] ?? "", ...args], false);

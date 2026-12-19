@@ -2,7 +2,7 @@ import { appendFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { VortexError } from "@vortex/shared";
+import { parseWebUrl, VortexError } from "@vortex/shared";
 import {
   QualifiedPath,
   type FileSystem,
@@ -51,6 +51,38 @@ import { closeView, extraWebViews, registerView } from "./webview";
 export interface GlobalWithRedux {
   getReduxState?: () => object;
   getReduxStateMsgpack?: (idx: number) => string;
+}
+
+function parseBrowserViewUrl(raw: string): string {
+  if (raw === "about:blank") return raw;
+  const parsed = parseWebUrl(raw);
+  if (parsed === null) {
+    throw new Error(`Unsupported browser view URL: ${raw}`);
+  }
+  return parsed.href;
+}
+
+function isAllowedGuestNavigation(raw: string): boolean {
+  return raw === "about:blank" || parseWebUrl(raw) !== null || /^nxm:\/\//i.test(raw);
+}
+
+function hardenBrowserViewContents(
+  contents: WebContents,
+  onWindowOpen?: (url: string, disposition: string) => void,
+): void {
+  contents.setWindowOpenHandler(({ url, disposition }) => {
+    if (onWindowOpen !== undefined && (parseWebUrl(url) !== null || /^nxm:\/\//i.test(url))) {
+      onWindowOpen(url, disposition);
+    }
+    return { action: "deny" };
+  });
+  const guardNavigation = (event: Electron.Event, navUrl: string) => {
+    if (!isAllowedGuestNavigation(navUrl)) {
+      event.preventDefault();
+    }
+  };
+  contents.on("will-navigate", guardNavigation);
+  contents.on("will-redirect", guardNavigation);
 }
 
 function watchRendererLifetime(sender: WebContents, onGone: () => void): () => void {
@@ -253,21 +285,28 @@ export function init(fs: FileSystem) {
       const contentsId = event.sender.id;
 
       if (!window || window.isDestroyed()) throw new Error("Browser window is closed");
+      const targetUrl = parseBrowserViewUrl(src);
 
       const view = new WebContentsView({
         webPreferences: {
           nodeIntegration: false,
+          nodeIntegrationInWorker: false,
+          nodeIntegrationInSubFrames: false,
           contextIsolation: true,
           partition: partition,
           sandbox: true,
           webSecurity: true,
+          allowRunningInsecureContent: false,
+          webviewTag: false,
+          preload: undefined,
         },
       });
       view.setBackgroundColor("#00000000");
+      hardenBrowserViewContents(view.webContents);
 
       const viewId = registerView(window, view);
       try {
-        await view.webContents.loadURL(src);
+        await view.webContents.loadURL(targetUrl);
         if (window.isDestroyed() || !view.webContents || view.webContents.isDestroyed()) {
           throw new Error("Browser window is closed");
         }
@@ -292,6 +331,7 @@ export function init(fs: FileSystem) {
       const contentsId = event.sender.id;
 
       if (!window || window.isDestroyed()) throw new Error("Browser window is closed");
+      const targetUrl = parseBrowserViewUrl(src);
 
       const typedOptions = options ?? {};
       if (typedOptions.webContents !== undefined) {
@@ -330,7 +370,23 @@ export function init(fs: FileSystem) {
       window?.on("resize", updateBounds);
       const viewId = registerView(window, view, () => window.off("resize", updateBounds));
 
+      const forwardNewWindow = forwardEvents.includes("new-window");
+      hardenBrowserViewContents(
+        view.webContents,
+        forwardNewWindow
+          ? (url, disposition) => {
+              if (!event.sender.isDestroyed?.()) {
+                event.sender.send(
+                  `view-${viewId}-new-window`,
+                  JSON.stringify([url, "", disposition]),
+                );
+              }
+            }
+          : undefined,
+      );
+
       forwardEvents.forEach((eventId) => {
+        if (eventId === "new-window") return;
         view.webContents.on(
           eventId as Parameters<typeof view.webContents.on>[0],
           (evt, ...args) => {
@@ -342,7 +398,7 @@ export function init(fs: FileSystem) {
 
       try {
         window.contentView.addChildView(view);
-        await view.webContents.loadURL(src);
+        await view.webContents.loadURL(targetUrl);
         if (window.isDestroyed() || !view.webContents || view.webContents.isDestroyed()) {
           throw new Error("Browser window is closed");
         }
@@ -369,9 +425,10 @@ export function init(fs: FileSystem) {
 
   betterIpcMain.handle(
     "browserView:updateURL",
-    (event: IpcMainInvokeEvent, viewId: string, newURL: string) => {
+    async (event: IpcMainInvokeEvent, viewId: string, newURL: string) => {
       const contentsId = event.sender.id;
-      return extraWebViews[contentsId]?.[viewId]?.webContents.loadURL(newURL);
+      const targetUrl = parseBrowserViewUrl(newURL);
+      return extraWebViews[contentsId]?.[viewId]?.webContents.loadURL(targetUrl);
     },
   );
 

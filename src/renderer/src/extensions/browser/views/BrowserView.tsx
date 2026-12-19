@@ -1,6 +1,6 @@
 import * as nodeUrl from "url";
 
-import { getErrorMessageOrDefault } from "@vortex/shared";
+import { getErrorMessageOrDefault, parseWebUrl } from "@vortex/shared";
 import PromiseBB from "bluebird";
 import * as _ from "lodash";
 import * as React from "react";
@@ -193,6 +193,7 @@ class BrowserView extends ComponentEx<IProps, IComponentState> {
             <Webview
               id="browser-webview"
               src={url}
+              partition="persist:webview"
               ref={this.setRef as any}
               httpreferrer={referrer}
               onLoading={this.loading}
@@ -375,20 +376,24 @@ class BrowserView extends ComponentEx<IProps, IComponentState> {
 
   private newWindow = (newUrl: string, disposition: string) => {
     const { onEvent, subscriber } = this.props;
+    const webUrl = parseWebUrl(newUrl);
+    const isNxm = /^nxm:\/\//i.test(newUrl);
+    if (webUrl === null && !isNxm) {
+      return;
+    }
 
-    const urlParsed = nodeUrl.parse(newUrl);
-    if (urlParsed.hostname === "drive.google.com") {
-      this.nextState.url = newUrl;
+    if (webUrl !== null && webUrl.hostname === "drive.google.com") {
+      this.nextState.url = webUrl.href;
       return;
     }
 
     // currently we try to download any url that isn't opened in the same window
-    const res = onEvent(subscriber, "download-url", newUrl);
+    const res = onEvent(subscriber, "download-url", webUrl !== null ? webUrl.href : newUrl);
     if (res === "close") {
       this.props.onClose();
-    } else if (res === "continue") {
+    } else if (res === "continue" && webUrl !== null) {
       // no handler for download-url? Then lets try to open the link
-      this.nextState.url = newUrl;
+      this.nextState.url = webUrl.href;
     }
   };
 

@@ -84,17 +84,27 @@ export async function downloadAndInstallExtension(
       return false;
     }
 
-    // the catalog only provides metadata here; install the download without it
+    // When the catalog loads, require the extension to exist in it and use its pinned fileId.
     let availableExtensions: IAvailableExtension[] = [];
+    let catalogLoaded = false;
     try {
       availableExtensions = await fetchAvailableExtensions(api);
+      catalogLoaded = true;
     } catch (err) {
       log("warn", "failed to fetch extension list", { error: getErrorMessageOrDefault(err) });
     }
 
     const catalogEntry = findInCatalog(availableExtensions, { modId: ext.modId });
+    if (catalogLoaded && catalogEntry === undefined) {
+      throw new ProcessCanceled(`Extension with mod id ${ext.modId} is not in the catalog`);
+    }
+    if (!catalogLoaded && ext.name === "Pending") {
+      throw new ProcessCanceled(
+        `Cannot verify extension ${ext.modId} while the extension catalog is unavailable`,
+      );
+    }
 
-    const fileId = ext.fileId ?? catalogEntry?.fileId;
+    const fileId = catalogLoaded ? catalogEntry?.fileId : ext.fileId;
     if (fileId === undefined) {
       throw new ProcessCanceled(`Extension with mod id ${ext.modId} is not in the catalog`);
     }

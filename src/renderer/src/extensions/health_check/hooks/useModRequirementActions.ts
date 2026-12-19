@@ -4,7 +4,6 @@ import { useSelector } from "react-redux";
 import { onDownloadRequirement } from "@/extensions/health_check/utils/modRequirements/onDownloadRequirement";
 import { shouldShowPremiumAd } from "@/extensions/nexus_integration/selectors";
 import type { IExtensionApi } from "@/types/IExtensionContext";
-import opn from "@/util/opn";
 
 import { setFeedbackGiven } from "../actions/persistent";
 import { feedbackGivenMap } from "../selectors";
@@ -38,7 +37,7 @@ export function useModRequirementActions(
 
   const openModPage = useCallback(() => {
     if (mod.modUrl) {
-      opn(mod.modUrl).catch(() => undefined);
+      window.api.shell.openUrl(mod.modUrl);
     }
   }, [mod.modUrl]);
 

@@ -70,7 +70,7 @@ describe("Linux package download-link registration", () => {
 
       expect(run.status, run.stderr).toBe(0);
       await vi.waitFor(() => {
-        expect(JSON.parse(fs.readFileSync(record, "utf8"))).toEqual(["--install", url]);
+        expect(JSON.parse(fs.readFileSync(record, "utf8"))).toEqual(["--download", url]);
       });
       expect(state.setDefault).toHaveBeenCalledOnce();
     },
@@ -93,7 +93,7 @@ describe("Linux package download-link registration", () => {
       env: { ...process.env, NYASTRA_LAUNCH_RECORD: record },
     });
     expect(run.status).toBe(0);
-    expect(JSON.parse(fs.readFileSync(record, "utf8"))).toEqual(["--install", url]);
+    expect(JSON.parse(fs.readFileSync(record, "utf8"))).toEqual(["--download", url]);
     expect(
       spawnSync("sh", [wrapper], { env: { ...process.env, NYASTRA_LAUNCH_RECORD: record } }).status,
     ).toBe(0);
@@ -136,7 +136,7 @@ describe("Linux package download-link registration", () => {
       env: { ...process.env, NYASTRA_LAUNCH_RECORD: record },
     });
     expect(result.status).toBe(0);
-    expect(JSON.parse(fs.readFileSync(record, "utf8"))).toEqual(["--install", url]);
+    expect(JSON.parse(fs.readFileSync(record, "utf8"))).toEqual(["--download", url]);
   });
 
   it("selects the desktop ID actually installed by the Debian package", () => {
