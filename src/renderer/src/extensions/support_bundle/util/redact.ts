@@ -30,7 +30,7 @@ const POSIX_USER_HOME_RE = /((?:^|[^a-z:])\/(?:Users|home)\/)([^\\/\t\r\n'"<>:|?
  * an expired link is a diagnosis in itself, and the numeric id is already in the manifest.
  */
 const SIGNED_QUERY_PARAM_RE =
-  /((?:[?&]|&amp;)(?:md5|key|apikey|api_key|sig|signature|jwt|token|x-amz-signature|x-amz-credential|x-amz-security-token)=)([^&"'\s\\<>]+)/gi;
+  /((?:[?&]|&amp;)(?:md5|key|apikey|api_key|sig|signature|jwt|token|code|access_token|refresh_token|x-amz-signature|x-amz-credential|x-amz-security-token)=)([^&"'\s\\<>]+)/gi;
 
 export function redactUserPaths(text: string): string {
   return text
@@ -42,9 +42,32 @@ export function redactSignedUrls(text: string): string {
   return text.replace(SIGNED_QUERY_PARAM_RE, `$1${SECRET_PLACEHOLDER}`);
 }
 
+// Older SDK logs included positional keys, signed URLs and raw error messages.
+const SDK_REQUEST_RE = /^((?:success|failed) - \(\d+\) \w+ )\(.*$/gm;
+
+export function redactNetworkLog(text: string): string {
+  // Arguments and server errors can continue over multiple lines.
+  return Array.from(
+    text.matchAll(SDK_REQUEST_RE),
+    (match) => `${match[1]}(${SECRET_PLACEHOLDER})\n`,
+  ).join("");
+}
+
+// Older versions logged whole argument lists and initialization objects as JSON.
+const LAUNCH_DATA_RE =
+  /(?:^|\]\s+)Parameters\b|getting arguments from second instance|received app init metadata|commandLine|epicAuthPassword|--epic-auth-password|-AUTH_PASSWORD/i;
+
+export function redactProgramLog(text: string): string {
+  return redactSensitiveText(
+    text.replace(/^.*$/gm, (line) => (LAUNCH_DATA_RE.test(line) ? SECRET_PLACEHOLDER : line)),
+  );
+}
+
 /** Everything the bundle applies to log text and the state export. Idempotent. */
 export function redactSensitiveText(text: string): string {
-  return redactSignedUrls(redactUserPaths(text));
+  return redactSignedUrls(
+    redactUserPaths(text.replace(SDK_REQUEST_RE, `$1(${SECRET_PLACEHOLDER})`)),
+  );
 }
 
 /**

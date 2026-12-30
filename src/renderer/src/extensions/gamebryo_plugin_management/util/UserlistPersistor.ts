@@ -26,6 +26,7 @@ class UserlistPersistor implements IPersistor {
   private mUserlistPath: string;
   private mUserlist: ILOOTList;
   private mSerializeQueue: Bluebird<void> = Bluebird.resolve();
+  private mWriteFailure?: Error;
   private mLoaded: boolean = false;
   private mFailed: boolean = false;
   private mLoadedPromise: Bluebird<void>;
@@ -60,6 +61,7 @@ class UserlistPersistor implements IPersistor {
           };
           this.mUserlistPath = undefined;
           this.mLoaded = false;
+          this.mWriteFailure = undefined;
           this.mLoadedPromise = new Bluebird((loadResolve, reject) => {
             this.mOnLoaded = loadResolve;
           });
@@ -125,6 +127,16 @@ class UserlistPersistor implements IPersistor {
     }
   }
 
+  public async flush(): Promise<void> {
+    if (this.mWriteFailure && this.mSerializeQueue.isFulfilled()) await this.serialize();
+    let current: Bluebird<void>;
+    do {
+      current = this.mSerializeQueue;
+      await current;
+    } while (current !== this.mSerializeQueue);
+    if (this.mWriteFailure) throw this.mWriteFailure;
+  }
+
   private serialize(): Bluebird<void> {
     if (!this.mLoaded) {
       // this happens during initialization, when the persistor is initially created, with default
@@ -152,10 +164,11 @@ class UserlistPersistor implements IPersistor {
       .then(() => fs.renameAsync(userlistPath + ".tmp", userlistPath))
       .then(() => {
         this.mFailed = false;
+        this.mWriteFailure = undefined;
       })
-      .catch(UserCanceled, () => undefined)
       .catch((err) => {
-        this.reportError("Failed to write userlist", err);
+        this.mWriteFailure = err;
+        if (!(err instanceof UserCanceled)) this.reportError("Failed to write userlist", err);
       });
   }
 

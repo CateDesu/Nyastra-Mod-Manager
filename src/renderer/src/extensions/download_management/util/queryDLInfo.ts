@@ -240,7 +240,7 @@ export function queryInfoInternal(
             .emitAndAwait<"set-download-games">(
               "set-download-games",
               dlId,
-              metadataGames(state, metaGameId, dlGames),
+              metadataGames(state, metaGameId, dlNow),
               true,
             )
             .catch((err) => {

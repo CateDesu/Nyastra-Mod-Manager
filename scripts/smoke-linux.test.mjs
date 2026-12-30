@@ -27,6 +27,7 @@ async function fixture(t, mode) {
   await writeFile(
     executable,
     `#!${process.execPath}
+if (process.env.ELECTRON_RUN_AS_NODE || process.env.NODE_OPTIONS) process.exit(1);
 const fs = require("node:fs");
 const path = require("node:path");
 const profile = process.argv[process.argv.indexOf("--user-data") + 1];
@@ -51,7 +52,11 @@ setInterval(() => {}, 1000);
     { mode: 0o755 },
   );
   return {
-    run: () => run(process.execPath, [smoke, executable], { timeout: 10_000 }),
+    run: () =>
+      run(process.execPath, [smoke, executable], {
+        timeout: 10_000,
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", NODE_OPTIONS: "--no-warnings" },
+      }),
     async assertStopped() {
       const pid = Number(await readFile(record, "utf8"));
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });

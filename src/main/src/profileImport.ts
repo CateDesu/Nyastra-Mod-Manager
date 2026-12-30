@@ -19,7 +19,7 @@ type ImportPersistor = Pick<
 export async function finishProfileImport(
   persistor: ImportPersistor,
   userData: string,
-): Promise<void> {
+): Promise<boolean> {
   const marker = path.join(userData, "nyastra-import.json");
   const completedMarker = path.join(userData, "nyastra-import-complete.json");
   let initialImport = true;
@@ -32,7 +32,7 @@ export async function finishProfileImport(
     try {
       contents = await readFile(completedMarker, "utf8");
     } catch (completedError) {
-      if ((completedError as NodeJS.ErrnoException).code === "ENOENT") return;
+      if ((completedError as NodeJS.ErrnoException).code === "ENOENT") return false;
       throw completedError;
     }
   }
@@ -42,7 +42,7 @@ export async function finishProfileImport(
     sourceCanonical?: string;
     extensionPathsVersion?: number;
   };
-  if (!initialImport && record.extensionPathsVersion === 2) return;
+  if (!initialImport && record.extensionPathsVersion === 2) return true;
   if (
     ![1, 2].includes(record.version) ||
     typeof record.source !== "string" ||
@@ -99,7 +99,10 @@ export async function finishProfileImport(
     ...Object.keys(read(["settings", "gameMode", "discovered"])),
     ...Object.keys(installPaths),
   ]);
-  const preserve = (pattern: string) => pattern.replace(/\{USERDATA\}/gi, () => record.source);
+  const preserve = (pattern: string) => {
+    const expanded = pattern.replace(/\{USERDATA\}/gi, () => record.source);
+    return path.isAbsolute(expanded) ? expanded : path.join(record.source, expanded);
+  };
   let pathsResolved = canonical !== undefined;
   const rebaseExtensionPath = async (value: unknown): Promise<unknown> => {
     if (typeof value !== "string" || !path.isAbsolute(value)) return value;
@@ -212,7 +215,7 @@ export async function finishProfileImport(
     !pathsChanged &&
     record.extensionPathsVersion === undefined
   )
-    return;
+    return true;
   const temporary = completedMarker + ".tmp";
   await writeFile(
     temporary,
@@ -226,4 +229,5 @@ export async function finishProfileImport(
   );
   await rename(temporary, completedMarker);
   if (initialImport) await rm(marker);
+  return true;
 }

@@ -1,4 +1,5 @@
 import Bluebird from "bluebird";
+import type { Action } from "redux";
 
 import safeCreateAction from "../../../actions/safeCreateAction";
 import type { IExtensionApi } from "../../../types/IExtensionContext";
@@ -94,10 +95,22 @@ const setModsEnabled = (() => {
           if (modIds.length > 0) {
             const profile: IProfile = profileById(api.getState(), profileId);
             if (profile !== undefined && !profile.pendingRemove) {
-              batchDispatch(
-                api.store,
-                modIds.map((id) => setModEnabled(profileId, id, enable)),
-              );
+              const actions: Action[] = modIds.map((id) => setModEnabled(profileId, id, enable));
+              const saved = profile.enabledModsBeforeDisable;
+              if (
+                !enable &&
+                saved &&
+                options?.reason === "user_manual" &&
+                !options.willBeReplaced &&
+                !options.skipStateChangeEvent
+              ) {
+                const disabled = new Set(modIds);
+                const remaining = saved.filter((id) => !disabled.has(id));
+                if (remaining.length !== saved.length) {
+                  actions.push(setEnabledModsBeforeDisable(profileId, remaining));
+                }
+              }
+              batchDispatch(api.store, actions);
               api.events.emit("mods-enabled", modIds, enable, profile.gameId, {
                 ...options,
                 profileId,

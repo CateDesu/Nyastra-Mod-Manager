@@ -6,6 +6,7 @@ import {
   type NexusV3InternalClient,
   type NexusV3Middleware,
 } from "@vortex/nexus-api-v3";
+import { PROGRAM_NAME } from "@vortex/shared";
 
 import type { IExtensionApi } from "../../types/IExtensionContext";
 import { getApplication } from "../../util/application";
@@ -14,7 +15,10 @@ import { hasConfidentialWithNexus } from "./guards";
 import { getOAuthTokenFromState } from "./util";
 import { getAccessToken } from "./util/oauthSession";
 
-export type VortexNexusV3ClientOptions = Omit<NexusV3ClientOptions, "baseUrl" | "userAgent">;
+export type VortexNexusV3ClientOptions = Omit<
+  NexusV3ClientOptions,
+  "baseUrl" | "userAgent" | "application"
+>;
 
 const NEXUS_V3_API_URL = `${NEXUS_API_URL}/v3`;
 
@@ -62,11 +66,12 @@ function oauthMiddleware(api: IExtensionApi): NexusV3Middleware {
   };
 }
 
-/** Resolve Vortex's credentials, base URL and user agent into client options. */
+/** Resolve credentials and program identity for Nexus requests. */
 function vortexV3Options(
   api: IExtensionApi,
   options: VortexNexusV3ClientOptions,
 ): NexusV3ClientOptions {
+  const { version } = getApplication();
   const { confidential } = api.getState();
   const apiKey = hasConfidentialWithNexus(confidential)
     ? confidential.account.nexus?.APIKey
@@ -78,12 +83,13 @@ function vortexV3Options(
     ...options,
     middleware: [oauthMiddleware(api), ...(options.middleware ?? [])],
     baseUrl: NEXUS_V3_API_URL,
-    userAgent: `Vortex/${getApplication().version}`,
+    userAgent: `${PROGRAM_NAME}/${version}`,
+    application: { name: PROGRAM_NAME, version },
   };
 }
 
 /**
- * Creates a Nexus v3 API client pre-configured for Vortex.
+ * Creates a Nexus v3 API client for the current program.
  * Credentials can still be overridden via `options`.
  */
 export function createVortexNexusV3Client(

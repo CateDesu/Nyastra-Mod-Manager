@@ -9,6 +9,7 @@ import fs, {
   openSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -833,4 +834,34 @@ await test("does not follow a metadata symlink introduced during profile copy", 
     syncBuiltinESMExports();
     f.clean();
   }
+});
+
+for (const layout of [
+  "lutris/drive_c/users/Fixture/AppData/Roaming/Vortex",
+  "pfx/drive_c/custom",
+  "Users/Name/AppData/Local/Vortex",
+]) {
+  test("rejects Windows profiles through a native alias: " + layout, (t) => {
+    const f = fixture();
+    t.after(f.clean);
+    const source = path.join(f.root, layout);
+    mkdirSync(path.dirname(source), { recursive: true });
+    renameSync(f.source, source);
+    symlinkSync(source, f.source);
+    assert.throws(() => importLinuxProfile(f.source, f.config), /Windows and Wine/);
+    assert.equal(existsSync(path.join(f.config, "NyastraModManager")), false);
+    assert.ok(existsSync(path.join(source, "plugins/extension.js")));
+  });
+}
+
+test("accepts a custom native profile outside the default layout", (t) => {
+  const f = fixture();
+  t.after(f.clean);
+  const source = path.join(f.root, "Custom native profile");
+  renameSync(f.source, source);
+  const imported = importLinuxProfile(source, f.config);
+  assert.equal(
+    readFileSync(path.join(imported.profile, "plugins/extension.js"), "utf8"),
+    "extension fixture",
+  );
 });

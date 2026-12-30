@@ -30,6 +30,7 @@ test("a deploy records every file it could not place, and the mod it came from",
 
   expect(recordedFailures(h.dispatched)).toEqual([
     {
+      errorCode: "EISDIR",
       source: "SomeMod",
       relPath: "BugFixesSSE.log",
       outputPath: path.join(h.gameDir, "BugFixesSSE.log"),

@@ -135,13 +135,7 @@ import thunkMiddleware from "redux-thunk";
 import { generate as shortid } from "shortid";
 
 import { setCommandLine, setLanguage, setNetworkConnected } from "./actions";
-import {
-  setApplicationVersion,
-  setInstallType,
-  setInstanceId,
-  setUpdaterActive,
-  setWarnedAdmin,
-} from "./actions/app";
+import { setInstallType, setInstanceId, setUpdaterActive, setWarnedAdmin } from "./actions/app";
 import { addNotification, setupNotificationSuppression } from "./actions/notifications";
 import { setMaximized, setWindowPosition, setWindowSize } from "./actions/window";
 import { ApplicationData } from "./applicationData";
@@ -154,7 +148,7 @@ import { FlagService } from "./FlagService";
 import { log } from "./logging";
 import { initApplicationMenu } from "./menu";
 import reducer, { buildReducerTree, Decision, sanitizeHydrationState } from "./reducers/index";
-import { fetchHydrationState } from "./store/hydration";
+import { connectStartupStore, loadStartupState } from "./store/hydration";
 import { flushPendingDiffsSync, persistDiffMiddleware } from "./store/persistDiffMiddleware";
 import { reduxLogger } from "./store/reduxLogger";
 import { reduxSanity, type StateError } from "./store/reduxSanity";
@@ -166,13 +160,13 @@ import { GameEntryNotFound } from "./types/IGameStore";
 import type { IState } from "./types/IState";
 import { relaunch } from "./util/commandLine";
 import { ProcessCanceled, UserCanceled } from "./util/CustomErrors";
-import { recordErrorSpan, setOutdated, terminate, toError } from "./util/errorHandling";
+import { recordErrorSpan, terminate, toError } from "./util/errorHandling";
 import {} from "./util/extensionRequire";
 import { setTFunction } from "./util/fs";
 import GlobalNotifications from "./util/GlobalNotifications";
 import { init as getI18n, changeLanguage, fallbackTFunc, type TFunction } from "./util/i18n";
 import { showError } from "./util/message";
-import migrate from "./util/migrate";
+import { migrateAtStartup } from "./util/migrate";
 import { applyReduceMotion, reduceMotionFromState } from "./util/reduceMotion";
 import { readStartupSettings } from "./util/startupSettings";
 import { getSafe } from "./util/storeHelper";
@@ -221,10 +215,7 @@ function sanityCheckCB(err: StateError) {
 }
 
 let store: ThunkStore<IState>;
-// Captured between hydration and `applyAppMetadata` (which overwrites
-// state.app.appVersion with the running version). migrate() reads it to
-// gate version-keyed migrations during an upgrade.
-let priorAppVersion: string = "";
+let appInitMetadata: AppInitMetadata;
 
 const terminateFromError = (error: any, allowReport?: boolean) => {
   log("warn", "about to report an error", { stack: new Error().stack });
@@ -497,9 +488,6 @@ function applyAppMetadata(metadata: AppInitMetadata): void {
   if (metadata.commandLine) {
     store.dispatch(setCommandLine(metadata.commandLine as IParameters));
   }
-  if (metadata.version) {
-    store.dispatch(setApplicationVersion(metadata.version));
-  }
   if (metadata.installType) {
     store.dispatch(setInstallType(metadata.installType));
   }
@@ -517,23 +505,8 @@ function applyAppMetadata(metadata: AppInitMetadata): void {
 async function init(): Promise<ExtensionManager | null> {
   await StyleManager.renderDefault();
 
-  // Fetch app init metadata (commandLine, version, etc.) from main process.
-  // Uses invoke (request/response) to avoid race conditions with the old
-  // fire-and-forget app:init send pattern — commandLine must be in the store
-  // before doOnce() runs.
-  let appInitMetadata: AppInitMetadata | null = null;
-  if (window.api?.app?.getInitMetadata) {
-    try {
-      appInitMetadata = await window.api.app.getInitMetadata();
-      log("debug", "received app init metadata from main", appInitMetadata);
-    } catch (err) {
-      log("warn", "failed to fetch app init metadata", { error: err });
-    }
-  }
-
-  // Fetch hydration data from main process (persisted state)
-  log("debug", "fetching hydration data from main process");
-  const hydratedState: Partial<IState> = await fetchHydrationState();
+  const { metadata, hydratedState } = await loadStartupState();
+  appInitMetadata = metadata;
   log("debug", "hydration data received", {
     hives: Object.keys(hydratedState),
   });
@@ -586,6 +559,7 @@ async function init(): Promise<ExtensionManager | null> {
     store.dispatch({
       type: "__hydrate",
       payload: { [hive]: sanitizedState[hive] },
+      meta: { verifiedStartup: true },
     });
   }
 
@@ -618,20 +592,16 @@ async function init(): Promise<ExtensionManager | null> {
     });
   }
 
-  // Capture the previously-persisted appVersion before applyAppMetadata
-  // overwrites it with the currently-running version. migrate() reads this
-  // value to decide which version-gated migrations need to run for an
-  // upgrade; once setApplicationVersion fires, the signal is gone.
-  priorAppVersion = store.getState().app?.appVersion ?? "";
+  applyAppMetadata(appInitMetadata);
 
-  // Apply app init metadata (commandLine, version, etc.) before extensions
-  // interact with the store — extensions depend on commandLine state
-  if (appInitMetadata !== null) {
-    applyAppMetadata(appInitMetadata);
-  }
-
-  extensions.setStore(store);
-  setOutdated(extensions.getApi());
+  connectStartupStore(extensions, store, appInitMetadata);
+  window.api.persist.onDrain(() =>
+    extensions.flushExtensionPersistors(async () => {
+      flushPendingDiffsSync();
+      await window.api.persist.finalizeWrite();
+    }),
+  );
+  ipcRenderer.send("persist:ready");
   extensions.applyExtensionsOfExtensions();
   log("debug", "renderer connected to store");
 
@@ -848,19 +818,9 @@ async function load(extensions: ExtensionManager): Promise<void> {
   extensions.setTranslation(i18n);
   await Promise.resolve(extensions.doOnce());
 
-  // Run version-gated migrations now that bundled extensions have registered
-  // their games (so knownGames is populated for domain → internal id lookups).
-  // Skipped in dev: package.json is pinned at 1.0.0, so without this guard a
-  // fresh profile's empty appVersion would trip every version-gated migration.
-  if (process.env.NODE_ENV !== "development") {
-    try {
-      await migrate(store, priorAppVersion);
-    } catch (err) {
-      log("warn", "migration sequence failed", {
-        err: getErrorMessageOrDefault(err),
-      });
-    }
-  }
+  // Domain migrations need the games registered by doOnce.
+  if (process.env.NODE_ENV !== "development" && !(await migrateAtStartup(store, appInitMetadata)))
+    return;
 
   log("info", "activating language", {
     lang: store.getState().settings.interface.language,
@@ -872,6 +832,7 @@ async function load(extensions: ExtensionManager): Promise<void> {
   const refresh = initApplicationMenu(extensions);
   extensions.getApi().events.on("gamemode-activated", () => refresh());
   startupFinished();
+  ipcRenderer.send("arguments:ready");
   eventEmitter.emit("startup");
 
   let lastUserId: number | undefined;

@@ -14,6 +14,7 @@ import type InstallManager from "../extensions/mod_management/InstallManager";
 import { IPCDownloadAdapter } from "../IPCDownloadAdapter";
 import { appReducer } from "../reducers/app";
 import { downloadsReducer } from "../reducers/downloads";
+import { archiveHash } from "../test-utils/archiveHash";
 import { makeApiHarness, makeDownload, resetHarnessRegistries } from "../test-utils/builders";
 import migrate from "./migrate";
 
@@ -86,6 +87,7 @@ function setup() {
     { path: ["app"], reducer: appReducer },
     { path: ["persistent", "downloads"], reducer: downloadsReducer },
   ]);
+  h.api.genMd5Hash = archiveHash;
   h.setState((state) => {
     state.settings.downloads.path = path.join(directory, "downloads");
     state.settings.automation = {

@@ -71,6 +71,7 @@ vi.mock("./ipc", () => ({
 }));
 vi.mock("./errorHandling", () => ({
   isQuitting: () => false,
+  retryPersistenceWrite: () => Promise.resolve(false),
   markQuitting: vi.fn<(...args: unknown[]) => void>(),
   terminate: (error: Error) => {
     throw error;
@@ -188,11 +189,14 @@ it.each([true, false])(
       resume.resolve();
       const observed = await read;
       finish.resolve();
-      await write;
+      if (rollback) await expect(write).rejects.toThrow("fixture commit failure");
+      else await write;
+      write = undefined;
       vi.restoreAllMocks();
       expect(await readPersistedValue("settings", ["window", "maximized"])).toBe(!rollback);
       expect(await readPersistedValue("settings", ["window", "display###name"])).toBe("Desk");
-      await closeMainPersistence();
+      if (rollback) await expect(closeMainPersistence()).rejects.toThrow("fixture commit failure");
+      else await closeMainPersistence();
       DuckDBSingleton.getInstance().close();
       const reopened = await LevelPersist.create(path.join(dataPath, currentStatePath));
       expect(await reopened.readStateValue(["settings", "window", "maximized"])).toBe(!rollback);
@@ -215,6 +219,7 @@ const scenarios = [
   { name: "implicit default", option: "none", invalidDefault: false },
   { name: "explicit identical default", option: "default", invalidDefault: false },
   { name: "healthy custom", option: "custom", invalidDefault: false },
+  { name: "instance ID read unavailable", option: "custom", invalidDefault: false, failRead: true },
   { name: "absent custom directory", option: "new-custom", invalidDefault: false },
   { name: "unusable default with valid custom", option: "custom", invalidDefault: true },
   { name: "default symlink alias", option: "alias", invalidDefault: false },
@@ -323,7 +328,17 @@ it.each(scenarios)("starts one selected database: $name", async (scenario) => {
       mLevelPersistors: [],
     }) as PersistenceApplication;
     try {
+      const read = Reflect.get(LevelPersist.prototype, "readStateValue");
+      const individualRead = vi
+        .spyOn(LevelPersist.prototype, "readStateValue")
+        .mockImplementation(async function (this: LevelPersist, key) {
+          if (scenario.failRead && key.join(".") === "app.instanceId") {
+            throw new Error("Transient read failure");
+          }
+          return read.call(this, key);
+        });
       await application.setupPersistence();
+      individualRead.mockRestore();
       if (isNew) {
         await writePersistedValue("persistent", ["profiles", "p", "name"], expectedName);
       }
@@ -887,6 +902,106 @@ it("command-line reads and removals reach values held only in ancestor JSON rows
       expect(await reopened.readStateValue(["persistent", "mods", "skyrimse"])).toEqual({
         healthy: { id: "healthy" },
       });
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    vi.restoreAllMocks();
+    DuckDBSingleton.getInstance().close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("preserves existing dynamic hive data when restore rejects a null hive", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "dynamic-backup-"));
+  const db = await LevelPersist.create(path.join(root, currentStatePath));
+  try {
+    const key = ["custom", "nested", "key"];
+    await db.setItem(key, '"original"');
+    const filename = path.join(root, "backup.json");
+    await writeFile(filename, '{"custom":null}');
+    const application = Object.create(Application.prototype) as Application;
+    await expect(application["importBackup"](db, filename, true)).rejects.toThrow("custom hive");
+    expect(await db.getItem(key)).toBe('"original"');
+  } finally {
+    await db.close();
+    DuckDBSingleton.getInstance().close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("checks every backup hive before starting a restore transaction", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "backup-validation-"));
+  const filename = path.join(root, "backup.json");
+  const application = Object.create(Application.prototype) as {
+    importBackup(db: unknown, filename: string, replace: boolean): Promise<void>;
+  };
+  const db = {
+    beginTransaction: vi.fn(),
+    commitTransaction: vi.fn(),
+    rollbackTransaction: vi.fn(),
+    getAllKeys: () => Promise.resolve([["settings", "old"]]),
+    removeItem: vi.fn(),
+    setItem: vi.fn(),
+  };
+  try {
+    for (const value of [
+      null,
+      [],
+      1,
+      "bad",
+      ...["app", "settings", "persistent", "user", "confidential", "custom"].flatMap((hive) =>
+        [null, [], true].map((invalid) => ({ settings: { key: "new" }, [hive]: invalid })),
+      ),
+    ]) {
+      await writeFile(filename, JSON.stringify(value));
+      await expect(application.importBackup(db, filename, true)).rejects.toThrow(
+        "backup file is invalid",
+      );
+    }
+    expect(db.beginTransaction).not.toHaveBeenCalled();
+    expect(db.removeItem).not.toHaveBeenCalled();
+    expect(db.setItem).not.toHaveBeenCalled();
+    await writeFile(filename, JSON.stringify({ settings: { a: null, b: [null, 1] } }));
+    await application.importBackup(db, filename, true);
+    expect(db.removeItem).toHaveBeenCalledWith(["settings", "old"]);
+    expect(db.setItem).toHaveBeenCalledWith(["settings", "a"], "null");
+    expect(db.setItem).toHaveBeenCalledWith(["settings", "b"], "[null,1]");
+    expect(db.commitTransaction).toHaveBeenCalledOnce();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("validates all CLI assignments before writing and keeps escaped keys", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "assignment-cli-"));
+  const dbPath = path.join(root, currentStatePath);
+  fixture.mainBase = path.resolve(import.meta.dirname, "../build");
+  const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const errors = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  const application = Object.create(Application.prototype) as {
+    handleSet(items: NonNullable<IParameters["set"]>, directory: string): Promise<void>;
+  };
+  try {
+    const args = parseCommandline(
+      ["/fixture/program", "--set", 'settings.a\\.b="a=b"', "--set", 'settings.a\\.b="later=c"'],
+      false,
+    );
+    await application.handleSet(args.set!, dbPath);
+    expect(output).toHaveBeenCalledExactlyOnceWith("changed\n");
+    await application.handleSet(
+      [
+        { key: "settings.first", value: "1" },
+        { key: "settings.second", value: '"broken' },
+      ],
+      dbPath,
+    );
+    expect(errors).toHaveBeenCalledOnce();
+    expect(output).toHaveBeenCalledOnce();
+    const reopened = await LevelPersist.create(dbPath);
+    try {
+      expect(await reopened.getItem(["settings", "a.b"])).toBe('"later=c"');
+      expect(await reopened.readStateValue(["settings", "first"])).toBeUndefined();
     } finally {
       await reopened.close();
     }

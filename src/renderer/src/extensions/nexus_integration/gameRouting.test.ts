@@ -383,3 +383,12 @@ for (const source of ["skyrimse", "skyrimspecialedition"]) {
     },
   );
 }
+
+test("rejects a legacy collection before attempting a slug lookup", async ({ makeApi }) => {
+  const { api } = makeApi();
+  const nexus = { getCollectionRevisionGraph: vi.fn() };
+  await expect(
+    startDownload(api, nexus as never, "nxm://skyrim/collections/123/revisions/456"),
+  ).rejects.toThrow(/Legacy numeric collection/);
+  expect(nexus.getCollectionRevisionGraph).not.toHaveBeenCalled();
+});

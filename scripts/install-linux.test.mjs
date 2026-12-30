@@ -109,7 +109,7 @@ function fixture(homeName = "Home with ' apostrophe") {
   writeFileSync(path.join(source, "version"), "one");
   script(
     path.join(source, "vortex"),
-    `if (process.env.APPIMAGE || process.env.APPDIR) process.exit(1);
+    `if (process.env.APPIMAGE || process.env.APPDIR || process.env.ELECTRON_RUN_AS_NODE || process.env.NODE_OPTIONS) process.exit(1);
 require("node:fs").writeFileSync(process.env.CAPTURE, JSON.stringify(process.argv.slice(2)));`,
   );
   script(
@@ -294,7 +294,13 @@ test("installed launcher survives extraction removal and passes literal NXM argu
     rmSync(f.source, { recursive: true });
     const uri = "nXm://game/mods/1/files/2?key='$(touch forbidden)'&expires=3";
     const launched = spawnSync(f.wrapper, [uri], {
-      env: { ...f.env, APPIMAGE: "/parent.AppImage", APPDIR: "/tmp/.mount_parent" },
+      env: {
+        ...f.env,
+        ELECTRON_RUN_AS_NODE: "1",
+        NODE_OPTIONS: "--no-warnings",
+        APPIMAGE: "/parent.AppImage",
+        APPDIR: "/tmp/.mount_parent",
+      },
       encoding: "utf8",
     });
     assert.equal(launched.status, 0, launched.stderr);
@@ -785,11 +791,46 @@ test("installer rejects incomplete programs, relative XDG paths and recursive so
     assert.equal(f.run().status, 1);
     writeFileSync(path.join(f.source, "resources/app.asar"), "fixture archive");
     assert.equal(f.run(f.source, { XDG_DATA_HOME: "relative" }).status, 1);
+    for (const name of ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"]) {
+      const rejected = f.run(f.source, { [name]: f.root + "/unused/../redirected" });
+      assert.match(rejected.stderr, /parent references/);
+      assert.ok(!existsSync(path.join(f.root, "redirected")));
+    }
     assert.equal(f.run(f.source, { XDG_DATA_HOME: path.join(f.source, "data") }).status, 1);
     assert.ok(!existsSync(f.wrapper));
   } finally {
     f.clean();
   }
+});
+
+test("installer creates missing state parents below the selected directory", (t) => {
+  const f = fixture();
+  t.after(f.clean);
+  const state = path.join(f.root, "new", "nested", "state");
+  const result = f.run(f.source, { XDG_STATE_HOME: state });
+  assert.equal(result.status, 0, result.stderr);
+  const backups = path.join(state, "nyastra-mod-manager", "install-backups");
+  const entries = readdirSync(backups);
+  assert.equal(entries.length, 1);
+  assert.equal(
+    readFileSync(path.join(backups, entries[0], "nxm-handler.txt"), "utf8"),
+    "old.desktop\n",
+  );
+});
+
+test("installer refuses redirected backup directories", (t) => {
+  const f = fixture();
+  t.after(f.clean);
+  const state = path.join(f.env.XDG_STATE_HOME, "nyastra-mod-manager");
+  const outside = path.join(f.root, "outside");
+  mkdirSync(state, { recursive: true });
+  mkdirSync(outside);
+  symlinkSync(outside, path.join(state, "install-backups"), "dir");
+  const result = f.run();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Not an installation directory/);
+  assert.deepEqual(readdirSync(outside), []);
+  assert.ok(!existsSync(f.app));
 });
 
 test("installer refuses to replace a symlink or unrelated installation folder", () => {
@@ -1292,4 +1333,129 @@ else if (process.argv[3] === 'io.github.CateDesu.NyastraModManager.desktop') {
   } finally {
     f.clean();
   }
+});
+
+test("ZIP updates preserve an active custom profile handler and repair a missing wrapper", (t) => {
+  const f = fixture();
+  t.after(f.clean);
+  assert.equal(f.run().status, 0);
+  const profile = f.desktop.replace(".desktop", ".profile.desktop");
+  writeFileSync(
+    profile,
+    '[Desktop Entry]\nExec=/bin/sh "' + profile + '.sh" %u\nMimeType=x-scheme-handler/nxm;\n',
+  );
+  const executable = path.join(f.app, "vortex");
+  const data = path.join(f.root, "Profile with spaces");
+  const legacy = `#!/bin/sh
+unset LD_LIBRARY_PATH LD_PRELOAD APPIMAGE APPDIR
+case "\${1-}" in
+  [nN][xX][mM]:*) set -- --download "$@" ;;
+esac
+exec "${executable}" --user-data "${data}" "$@"
+`;
+  writeFileSync(profile + ".sh", legacy, { mode: 0o755 });
+  writeFileSync(f.env.HANDLER, path.basename(profile));
+  assert.equal(f.run().status, 0);
+  assert.equal(readFileSync(f.env.HANDLER, "utf8"), path.basename(profile));
+  const upgraded = legacy.replace("APPDIR\n", "APPDIR ELECTRON_RUN_AS_NODE NODE_OPTIONS\n");
+  assert.equal(readFileSync(profile + ".sh", "utf8"), upgraded);
+  const link = "nxm://game/mods/1/files/2?key=value&expires=123";
+  const launch = spawnSync("/bin/sh", [profile + ".sh", link], {
+    env: { ...f.env, ELECTRON_RUN_AS_NODE: "1", NODE_OPTIONS: "--trace-warnings" },
+    encoding: "utf8",
+  });
+  assert.equal(launch.status, 0, launch.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(f.env.CAPTURE, "utf8")), [
+    "--user-data",
+    data,
+    "--download",
+    link,
+  ]);
+  assert.equal(f.run().status, 0);
+  assert.equal(readFileSync(profile + ".sh", "utf8"), upgraded);
+  const custom = legacy + "# custom launcher\n";
+  writeFileSync(profile + ".sh", custom);
+  assert.equal(f.run().status, 0);
+  assert.equal(readFileSync(profile + ".sh", "utf8"), custom);
+  assert.equal(readFileSync(f.env.HANDLER, "utf8"), path.basename(profile));
+  rmSync(profile + ".sh");
+  assert.equal(f.run().status, 0);
+  assert.equal(readFileSync(f.env.HANDLER, "utf8"), path.basename(f.desktop));
+});
+
+for (const marker of [
+  "state.v2/CURRENT",
+  "downloads/__vortex_downloads_folder",
+  "game/mods/__vortex_staging_folder",
+]) {
+  test("ZIP updates leave nested user storage intact: " + marker, (t) => {
+    const f = fixture();
+    t.after(f.clean);
+    assert.equal(f.run().status, 0);
+    const file = path.join(f.app, "custom/profile", marker);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, "keep");
+    writeFileSync(path.join(f.source, "version"), "two");
+    const result = f.run();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /User storage/);
+    assert.equal(readFileSync(path.join(f.app, "version"), "utf8"), "one");
+    assert.equal(readFileSync(file, "utf8"), "keep");
+    assert.equal(f.run(f.app).status, 0);
+  });
+}
+
+for (const name of ["previous", "app"]) {
+  test("recovery preserves user storage in the interrupted " + name + " runtime", (t) => {
+    const f = fixture();
+    t.after(f.clean);
+    assert.equal(f.run().status, 0);
+    const staging = path.join(path.dirname(f.app), ".app-install-123456-abcdef");
+    const runtime = path.join(staging, name);
+    const file = path.join(runtime, "custom/state.v2/CURRENT");
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, "keep");
+    const identify = (directory) => {
+      const { dev, ino } = lstatSync(directory, { bigint: true });
+      return { dev: String(dev), ino: String(ino) };
+    };
+    writeFileSync(
+      path.join(staging, "transaction.json"),
+      JSON.stringify({
+        version: 1,
+        staging: identify(staging),
+        [name === "app" ? "candidate" : name]: identify(runtime),
+      }),
+    );
+    const result = f.run();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /User storage/);
+    assert.equal(readFileSync(file, "utf8"), "keep");
+  });
+}
+
+test("rollback preserves a profile created in the newly published runtime", (t) => {
+  const f = fixture();
+  t.after(f.clean);
+  assert.equal(f.run().status, 0);
+  const profile = path.join(f.app, "profile/state.v2");
+  writeFileSync(
+    path.join(f.bin, "xdg-mime"),
+    `#!${process.execPath}
+const fs = require("node:fs");
+if (process.argv[2] === "query") process.stdout.write("old.desktop");
+else if (process.argv[3] !== "old.desktop") {
+  fs.mkdirSync(process.env.PROFILE, { recursive:true });
+  fs.writeFileSync(process.env.PROFILE + "/CURRENT", "keep");
+  process.exit(1);
+}
+`,
+  );
+  const result = f.run(f.source, { PROFILE: profile });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /User storage/);
+  assert.equal(readFileSync(path.join(profile, "CURRENT"), "utf8"), "keep");
+  const root = path.dirname(f.app);
+  const staging = readdirSync(root).find((name) => name.startsWith(".app-install-"));
+  assert.equal(readFileSync(path.join(root, staging, "previous/version"), "utf8"), "one");
 });

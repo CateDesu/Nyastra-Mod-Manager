@@ -72,6 +72,17 @@ describe("nxm protocol resolver", () => {
     expect(() => new NxmProtocol(duringInit, () => undefined as never)).not.toThrow();
   });
 
+  test("rejects numeric collection ids before cache or API lookup", async ({ makeNxm }) => {
+    const { harness, resolve } = makeNxm();
+    for (const id of [111, 222]) {
+      await expect(resolve(`nxm://skyrim/collections/${id}/revisions/456`)).rejects.toThrow(
+        /Legacy numeric collection/,
+      );
+    }
+    expect(harness.getCollectionRevisionGraph).not.toHaveBeenCalled();
+    expect(harness.getCollectionDownloadLink).not.toHaveBeenCalled();
+  });
+
   test("rejects a url that isn't an nxm link", async ({ makeNxm }) => {
     const { resolve } = makeNxm();
     await expect(resolve("not-a-url")).rejects.toBeInstanceOf(DataInvalid);

@@ -1,3 +1,4 @@
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -72,6 +73,14 @@ for (const timing of ["none", "immediate", "eager", "drained"]) {
         }),
       }),
     });
+    const directory = mkdtempSync(path.join(tmpdir(), "nyastra-dep-"));
+    h.setState((state) => {
+      state.settings.downloads.path = directory;
+    });
+    mkdirSync(path.join(directory, "skyrimse"));
+    for (const file of Object.values(h.getState().persistent.downloads.files)) {
+      writeFileSync(path.join(directory, "skyrimse", file.localPath), Buffer.alloc(100));
+    }
     Object.assign(h.api, { lookupModReference: async () => [], lookupModMeta: async () => [] });
     const directGate = deferred();
     const depGate = deferred();
@@ -217,6 +226,7 @@ for (const timing of ["none", "immediate", "eager", "drained"]) {
         await Promise.allSettled(work);
       }
       await new Promise<void>((resolve) => setImmediate(resolve));
+      rmSync(directory, { recursive: true, force: true });
       expect(callbacks.map((cb) => cb.mock.calls.length)).toEqual([1, 1, 1, 1, 1]);
       expect(internals.mInstallLimit.mLimit).toBe(5);
       expect(internals.mDependencyPipelineLimit.mLimit).toBe(10);

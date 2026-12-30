@@ -98,3 +98,77 @@ test("external change detection keeps same-named files from distinct source mods
     { source: "SomeMod", type: "refchange" },
   ]);
 });
+
+for (const action of ["import", "drop"] as const) {
+  for (const scenario of ["mixed", "ambiguous", "missing"]) {
+    test(
+      "mixed-case target and file for " + action + " with " + scenario + " output",
+      async ({ makeDeployment }) => {
+        const h = makeDeployment({
+          files: { "textures/Armor.dds": "original" },
+          profiles: { p: makeProfile({ id: "p" }) },
+          activeProfileId: "p",
+        });
+        const modDir = path.join(h.stagingDir, "SomeMod");
+        const source = path.join(modDir, "textures/Armor.dds");
+        const deployed = h.inGame("SELECTED/Textures/armor.dds");
+        nodeFs.mkdirSync(path.dirname(deployed), { recursive: true });
+        nodeFs.writeFileSync(deployed, "game file");
+        await h.method.prepare(h.gameDir, true, [], h.normalize);
+        await h.method.activate(modDir, "SomeMod", "Selected", new Set());
+        const manifest = await h.method.finalize("skyrimse", h.gameDir, h.stagingDir);
+        expect(nodeFs.readFileSync(deployed, "utf8")).toBe("original");
+        nodeFs.unlinkSync(deployed);
+        nodeFs.writeFileSync(deployed, "external");
+        const last = { "": manifest };
+        const resolving = dealWithExternalChanges(
+          h.api,
+          h.method,
+          "p",
+          h.stagingDir,
+          { "": h.gameDir },
+          last,
+        );
+        try {
+          const prompt = () =>
+            h.dispatched.find((entry) => entry.type === String(setExternalChanges));
+          await vi.waitFor(() => expect(prompt()).toBeDefined());
+          const choices = (prompt().payload as IFileEntry[]).map((entry) => ({ ...entry, action }));
+          expect(choices).toEqual([
+            expect.objectContaining({ source: "SomeMod", filePath: "textures/Armor.dds" }),
+          ]);
+          if (scenario === "ambiguous") {
+            nodeFs.writeFileSync(h.inGame("SELECTED/Textures/Armor.dds"), "second");
+          } else if (scenario === "missing") {
+            nodeFs.unlinkSync(deployed);
+          }
+          h.api.store.dispatch(confirmExternalChanges(choices, false));
+          if (scenario === "mixed") {
+            await resolving;
+            expect(last[""]).toEqual([]);
+            expect(nodeFs.existsSync(deployed)).toBe(false);
+            expect(nodeFs.readFileSync(source, "utf8")).toBe(
+              action === "import" ? "external" : "original",
+            );
+          } else {
+            await expect(resolving).rejects.toMatchObject({
+              code: scenario === "missing" ? "ENOENT" : "EEXIST",
+            });
+            expect(last[""]).toEqual(manifest);
+            expect(nodeFs.readFileSync(source, "utf8")).toBe("original");
+            if (scenario === "ambiguous") {
+              expect(nodeFs.readFileSync(deployed, "utf8")).toBe("external");
+              expect(nodeFs.readFileSync(h.inGame("SELECTED/Textures/Armor.dds"), "utf8")).toBe(
+                "second",
+              );
+            }
+          }
+          expect(nodeFs.existsSync(path.join(modDir, "Textures"))).toBe(false);
+        } finally {
+          h.api.store.dispatch(confirmExternalChanges([], true));
+          await resolving.catch(() => undefined);
+        }
+      },
+    );
+  }
+}

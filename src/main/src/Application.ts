@@ -7,7 +7,7 @@ import type { IParameters, ISetItem } from "@vortex/shared/cli";
 import { DataInvalid, ProcessCanceled, UserCanceled } from "@vortex/shared/errors";
 import type { AppInitMetadata } from "@vortex/shared/ipc";
 import type { IWindow } from "@vortex/shared/state";
-import { currentStatePath } from "@vortex/shared/state";
+import { currentStatePath, parseStateBackup } from "@vortex/shared/state";
 import { app, dialog, ipcMain, protocol, session } from "electron";
 import contextMenu from "electron-context-menu";
 import * as _ from "lodash";
@@ -15,7 +15,7 @@ import * as semver from "semver";
 import { v4 as uuidv4 } from "uuid";
 
 import { shutdownBsdiffWorker } from "./bsdiff/host";
-import { parseCommandline, updateStartupSettings } from "./cli";
+import { parseCommandline, resolveUserData, setRelaunchDrain, updateStartupSettings } from "./cli";
 import { installDevelExtensions } from "./devel";
 import { isQuitting, markQuitting, terminate, terminateAsync } from "./errorHandling";
 import { disableErrorReporting, reportCrash } from "./errorReporting";
@@ -25,7 +25,7 @@ import { getVortexPath, setVortexPath } from "./getVortexPath";
 import { shutdownHashWorker } from "./hash/host";
 import { betterIpcMain } from "./ipc";
 import { log, setupLogging, changeLogPath } from "./logging";
-import MainWindow from "./MainWindow";
+import MainWindow, { type SecondaryAction } from "./MainWindow";
 import { finishProfileImport } from "./profileImport";
 import { ReloadBudget } from "./reloadBudget";
 import { hardenSession } from "./sessionSecurity";
@@ -63,6 +63,8 @@ export function isMajorDowngrade(previous: string, current: string): boolean {
 // a helper that dies on every relaunch tells us everything with the first few
 const MAX_PROCESS_GONE_REPORTS = 3;
 const PROCESS_GONE_REPORT_WINDOW_MS = 60_000;
+
+class InvalidBackup extends Error {}
 
 class Application {
   public static shouldIgnoreError(error: unknown, promise?: unknown): boolean {
@@ -118,6 +120,7 @@ class Application {
   private mLevelPersistors: LevelPersist[] = [];
   private mArgs: IParameters;
   private mMainWindow: MainWindow | undefined;
+  private mSecondaryActions: SecondaryAction[] = [];
   private mMainWindowReady: Promise<Electron.WebContents | undefined> | undefined;
   private mTray: TrayIcon | undefined;
   private mAppMetadata: AppInitMetadata | undefined;
@@ -166,7 +169,13 @@ class Application {
   private async initMainWindow(): Promise<void> {
     const windowSettings = await readPersistedValue<IWindow>("settings", ["window"]);
 
-    this.mMainWindow = new MainWindow(this.mArgs.inspector ?? false, windowSettings);
+    const mainWindow = new MainWindow(
+      this.mArgs.inspector ?? false,
+      windowSettings,
+      this.mSecondaryActions,
+    );
+    this.mMainWindow = mainWindow;
+    setRelaunchDrain(() => mainWindow.prepareClose());
     log("debug", "creating main window");
 
     // Start window creation but don't wait for ready-to-show.
@@ -231,10 +240,12 @@ class Application {
     });
 
     app.on("second-instance", (_event, secondaryArgv) => {
-      log("debug", "getting arguments from second instance", secondaryArgv);
-      this.applyArguments(parseCommandline(secondaryArgv, true)).catch((err: unknown) =>
-        log("error", "error applying arguments", unknownToError(err)),
-      );
+      log("debug", "received second instance");
+      try {
+        this.applyArguments(parseCommandline(secondaryArgv, true));
+      } catch (err) {
+        log("error", "error applying arguments", unknownToError(err));
+      }
     });
 
     app.on("child-process-gone", (_event, details) => {
@@ -280,9 +291,7 @@ class Application {
       // handle nxm:// internally
       protocol.registerHttpProtocol("nxm", (request) => {
         const cfgFile: IParameters = { download: request.url };
-        this.applyArguments(cfgFile).catch((err: unknown) =>
-          log("error", "error applying arguments", unknownToError(err)),
-        );
+        this.applyArguments(cfgFile);
       });
 
       let startupMode: Promise<void> | undefined = undefined;
@@ -434,7 +443,6 @@ class Application {
   private async regularStartInner(args: IParameters): Promise<void> {
     log("info", "--------------------------");
     log("info", "Vortex Version", app.getVersion());
-    log("info", "Parameters", process.argv.join(" "));
 
     await this.validateFiles();
 
@@ -447,32 +455,48 @@ class Application {
       log("debug", "starting without splash screen");
     }
 
-    try {
-      await this.setupPersistence();
-    } catch (err) {
-      if (err instanceof DataInvalid) {
-        log("error", "persistence data invalid", getErrorMessageOrDefault(err));
+    for (;;) {
+      try {
+        await this.setupPersistence();
+        break;
+      } catch (err) {
+        if (err instanceof InvalidBackup) {
+          const { response } = await this.showDialog({
+            type: "error",
+            title: "Backup could not be restored",
+            message: "Invalid state backup",
+            detail: err.message,
+            buttons: ["Retry", "Quit"],
+            cancelId: 1,
+          });
+          if (response === 0) continue;
+          throw new ProcessCanceled("Backup restore canceled");
+        }
+        if (err instanceof DataInvalid) {
+          log("error", "persistence data invalid", getErrorMessageOrDefault(err));
 
-        await this.showDialog({
-          type: "error",
-          buttons: ["Continue"],
-          title: "Error",
-          message: "Data corrupted",
-          detail:
-            "The application state which contains things like your Vortex " +
-            "settings, meta data about mods and other important data is " +
-            "corrupted and can't be read. This could be a result of " +
-            "hard disk corruption, a power outage or something similar. " +
-            "Vortex will now try to repair the database, usually this " +
-            "should work fine but please check that settings, mod list and so " +
-            "on are ok before you deploy anything. " +
-            "If not, you can go to settings->workarounds and restore a backup " +
-            "which shouldn't lose you more than an hour of progress.",
-        });
+          await this.showDialog({
+            type: "error",
+            buttons: ["Continue"],
+            title: "Error",
+            message: "Data corrupted",
+            detail:
+              "The application state which contains things like your Vortex " +
+              "settings, meta data about mods and other important data is " +
+              "corrupted and can't be read. This could be a result of " +
+              "hard disk corruption, a power outage or something similar. " +
+              "Vortex will now try to repair the database, usually this " +
+              "should work fine but please check that settings, mod list and so " +
+              "on are ok before you deploy anything. " +
+              "If not, you can go to settings->workarounds and restore a backup " +
+              "which shouldn't lose you more than an hour of progress.",
+          });
 
-        await this.setupPersistence(true);
-      } else {
-        throw err;
+          await this.setupPersistence(true);
+          break;
+        } else {
+          throw err;
+        }
       }
     }
 
@@ -646,13 +670,13 @@ class Application {
     const persist = await LevelPersist.create(dbPath);
 
     try {
-      const promises = setParameters.map(async (setParameter) => {
-        const pathArray = this.splitPath(setParameter.key);
-        const newValue = setParameter.value.length === 0 ? null : setParameter.value;
-        await persist.setItem(pathArray, newValue);
+      const assignments = setParameters.map(({ key, value }) => {
+        const path = this.splitPath(key);
+        if (path.length === 0) throw new Error("Missing state path");
+        JSON.parse(value);
+        return { path, value };
       });
-
-      await Promise.all(promises);
+      for (const item of assignments) await persist.setItem(item.path, item.value);
       process.stdout.write("changed\n");
     } catch (err) {
       process.stderr.write(getErrorMessageOrDefault(err) + "\n");
@@ -691,10 +715,10 @@ class Application {
 
     let backupData: Record<string, unknown>;
     try {
-      backupData = JSON.parse(await readFile(backupPath, "utf-8")) as Record<string, unknown>;
+      backupData = parseStateBackup(await readFile(backupPath, "utf-8"));
     } catch (err) {
       log("error", "failed to parse state backup", { backupPath, error: err });
-      throw new DataInvalid(`The state backup file is invalid: ${getErrorMessageOrDefault(err)}`);
+      throw new InvalidBackup(`The state backup file is invalid: ${getErrorMessageOrDefault(err)}`);
     }
 
     // Keep DuckDB positional-parameter counts bounded: a bulk set row uses 2
@@ -782,7 +806,7 @@ class Application {
     ipcMain.removeHandler("app:getInitMetadata");
     betterIpcMain.handle("app:getInitMetadata", () => this.mAppMetadata!);
 
-    const dataPath = this.mArgs.userData ?? app.getPath("userData");
+    const dataPath = resolveUserData(this.mArgs.userData ?? app.getPath("userData"));
     mkdirSync(dataPath, { recursive: true });
 
     const finalPersistor = await LevelPersist.create(
@@ -831,12 +855,12 @@ class Application {
       await normalizeStateBlobs(finalPersistor);
 
       // 6. Initialize the IPC-based persistence system
-      await finishProfileImport(finalPersistor, dataPath);
+      this.mAppMetadata.importedProfile = await finishProfileImport(finalPersistor, dataPath);
       log("debug", "initializing main persistence system");
       initMainPersistence(finalPersistor);
 
       // 6. Register core hives - these will be loaded for hydration
-      await Promise.all([
+      const [appHive] = await Promise.all([
         registerHive("app"),
         registerHive("user"),
         registerHive("settings"),
@@ -844,9 +868,9 @@ class Application {
         registerHive("confidential"),
       ]);
 
-      // 7. Read instanceId from persistence for metadata
-      const instanceId = await readPersistedValue<string>("app", ["instanceId"]);
-      if (instanceId === undefined) {
+      // Only a missing key in the loaded hive indicates a new instance.
+      const instanceId = appHive.instanceId;
+      if (!Object.hasOwn(appHive, "instanceId")) {
         this.mFirstStart = true;
         const newId = uuidv4();
         log("debug", "first startup, generated instance id", {
@@ -854,6 +878,8 @@ class Application {
         });
         this.mAppMetadata.instanceId = newId;
         await writePersistedValue("app", ["instanceId"], newId);
+      } else if (typeof instanceId !== "string" || !instanceId) {
+        throw new DataInvalid("Invalid instance ID in the app hive");
       } else {
         log("debug", "startup instance", { instanceId });
         this.mAppMetadata.instanceId = instanceId;
@@ -872,7 +898,7 @@ class Application {
 
       log("debug", "persistence setup complete");
     } catch (err) {
-      if (err instanceof DataInvalid) {
+      if (err instanceof DataInvalid || err instanceof InvalidBackup) {
         const failedPersistor = this.mLevelPersistors.pop();
         if (failedPersistor) {
           await failedPersistor.close();
@@ -982,7 +1008,7 @@ class Application {
     }
   }
 
-  private async applyArguments(args: IParameters): Promise<void> {
+  private applyArguments(args: IParameters): void {
     if (!args.download && !args.install && !args.installArchive) {
       if (this.mMainWindow) {
         // Vortex's executable has been run without download/install arguments;
@@ -995,32 +1021,10 @@ class Application {
       return;
     }
 
-    const delay = this.mMainWindow
-      ? Promise.resolve()
-      : new Promise<void>((resolve) => {
-          setTimeout(() => resolve(), 2000);
-        });
-
-    await delay;
-    if (!this.mMainWindow) {
-      // TODO: this instructions aren't very correct because we know Vortex doesn't have
-      // a UI and needs to be shut down from the task manager
-      dialog.showErrorBox(
-        "Nyastra's Mod Manager unresponsive",
-        "Nyastra's Mod Manager appears to be frozen, please close Nyastra's Mod Manager and try again",
-      );
-
-      return;
-    }
-
     const url = args.download || args.install;
-    if (url) {
-      this.mMainWindow.sendExternalURL(url, args.install !== undefined);
-    }
-
-    if (args.installArchive) {
-      this.mMainWindow.installModFromArchive(args.installArchive);
-    }
+    if (url) this.mSecondaryActions.push({ url, install: args.install !== undefined });
+    if (args.installArchive) this.mSecondaryActions.push({ archive: args.installArchive });
+    this.mMainWindow?.flushArguments();
   }
 }
 

@@ -22,10 +22,10 @@ export function verifyElement(verifier: IStateVerifier, value: any) {
   if (verifier.noUndefined === true && value === undefined) {
     return false;
   }
-  if (verifier.noNull === true && value === null) {
+  if (value === null && (verifier.noNull || verifier.elements !== undefined || verifier.noEmpty)) {
     return false;
   }
-  if (verifier.noEmpty === true) {
+  if (verifier.noEmpty === true && value !== undefined) {
     if (verifier.type === "array" && value.length === 0) {
       return false;
     } else if (verifier.type === "object" && Object.keys(value).length === 0) {
@@ -73,7 +73,7 @@ export function verify(
   // only fill in the missing values of silent verifiers, leaving every other finding alone
   silentOnly: boolean = false,
 ): any {
-  if (input === undefined || verifiers === undefined) {
+  if (input == null || verifiers === undefined) {
     return input;
   }
   let res = input;
@@ -126,7 +126,7 @@ export function verify(
 
   const doTest = (key: string, realKey: string) => {
     if (
-      (verifiers[key].required || input.hasOwnProperty(realKey)) &&
+      (verifiers[key].required || Object.hasOwn(input, realKey)) &&
       !verifyElement(verifiers[key], input[realKey])
     ) {
       if (silentOnly) {

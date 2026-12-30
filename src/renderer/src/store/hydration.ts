@@ -5,7 +5,12 @@
  * via the preload API and constructing the initial Redux state.
  */
 
+import type { AppInitMetadata } from "@vortex/shared/ipc";
+
+import type ExtensionManager from "../ExtensionManager";
+import { prepareImportedDownloads } from "../extensions/download_management/actions/state";
 import { log } from "../logging";
+import type { ThunkStore } from "../types/IExtensionContext";
 import type { IState } from "../types/IState";
 import { addPersistedHives } from "./persistDiffMiddleware";
 
@@ -17,32 +22,53 @@ import { addPersistedHives } from "./persistDiffMiddleware";
  * @returns Promise resolving to the hydrated state (partial, without session)
  */
 export async function fetchHydrationState(): Promise<Partial<IState>> {
-  // Check if preload API is available
   if (typeof window === "undefined" || !window.api?.persist) {
-    log("warn", "Preload persist API not available, using empty state");
-    return {};
+    throw new Error("Persistence is unavailable");
   }
+  const hydrationData = await window.api.persist.getHydration();
+  addPersistedHives(Object.keys(hydrationData));
+  return hydrationData as unknown as Partial<IState>;
+}
 
-  try {
-    log("debug", "Fetching hydration data from main process");
-    const hydrationData = await window.api.persist.getHydration();
-
-    const discoveredHives = Object.keys(hydrationData);
-    log("debug", "Received hydration data", {
-      hives: discoveredHives,
-    });
-
-    // Register discovered hives with the persistence middleware
-    // This ensures any hives found in LevelDB will be tracked for future changes
-    addPersistedHives(discoveredHives);
-
-    // Return hydration data directly - reducers will handle defaults for missing keys
-    // Cast through unknown: IPC returns Serializable, but we know it conforms to IState
-    return hydrationData as unknown as Partial<IState>;
-  } catch (err) {
-    log("error", "Failed to fetch hydration data", { error: err });
-    return {};
+export async function loadStartupState(): Promise<{
+  metadata: AppInitMetadata;
+  hydratedState: Partial<IState>;
+}> {
+  for (;;) {
+    try {
+      const metadata = await window.api.app.getInitMetadata();
+      return { metadata, hydratedState: await fetchHydrationState() };
+    } catch (error) {
+      log("warn", "Failed to fetch hydration data", { error });
+      const result = await window.api.dialog.showMessageBox({
+        type: "error",
+        title: "Unable to load saved state",
+        message: "Startup paused to protect your saved data.",
+        detail:
+          error instanceof Error
+            ? error.message
+            : typeof error === "string"
+              ? error
+              : "Unknown error",
+        buttons: ["Retry", "Quit"],
+        cancelId: 1,
+      });
+      if (result.response !== 0) {
+        await window.api.app.exit(1);
+        throw error;
+      }
+    }
   }
+}
+
+export function connectStartupStore(
+  extensions: Pick<ExtensionManager, "setStore">,
+  store: ThunkStore<IState>,
+  metadata: AppInitMetadata,
+): void {
+  // setStore immediately starts recovery of interrupted downloads.
+  if (metadata.importedProfile) store.dispatch(prepareImportedDownloads());
+  extensions.setStore(store);
 }
 
 /**

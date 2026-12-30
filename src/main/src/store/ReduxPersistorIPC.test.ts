@@ -2,12 +2,8 @@ import type { DiffOperation } from "@vortex/shared/ipc";
 import type { IPersistor, PersistorKey } from "@vortex/shared/state";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// Preserve terminate's synchronous throw without opening a dialog.
-vi.mock("../errorHandling", () => ({
-  terminate: (err: Error) => {
-    throw err;
-  },
-}));
+const retry = vi.hoisted(() => vi.fn<(error: Error) => Promise<boolean>>());
+vi.mock("../errorHandling", () => ({ retryPersistenceWrite: retry }));
 
 vi.mock("../logging", () => ({
   log: vi.fn(),
@@ -319,7 +315,7 @@ describe("ReduxPersistorIPC: atomicity under partial failure (force-close simula
 
     const ops = Array.from({ length: 700 }, (_, i) => set([`k${i}`], `v${i}`));
     ipc.applyDiffOperations("test", ops);
-    await ipc.finalizeWrite();
+    await expect(ipc.finalizeWrite()).rejects.toThrow("simulated mid-transaction failure");
 
     expect(persistor.bulkSetItem).toHaveBeenCalledTimes(2);
 
@@ -330,7 +326,7 @@ describe("ReduxPersistorIPC: atomicity under partial failure (force-close simula
     expect(invalidator.notifyDirtyTables).not.toHaveBeenCalled();
   });
 
-  it("survives a rollback that itself fails - queue continues", async () => {
+  it("retains both batches until retry when rollback itself fails", async () => {
     const persistor = createBulkPersistor();
     persistor.bulkSetItem.mockRejectedValueOnce(new Error("write failed"));
 
@@ -341,9 +337,14 @@ describe("ReduxPersistorIPC: atomicity under partial failure (force-close simula
 
     ipc.applyDiffOperations("test", [set(["b"], "2")]);
 
-    await expect(ipc.finalizeWrite()).resolves.toBeUndefined();
-
-    expect(persistor.bulkSetItem).toHaveBeenCalledTimes(2);
+    await expect(ipc.finalizeWrite()).rejects.toThrow("rollback failed");
+    expect(persistor.bulkSetItem).toHaveBeenCalledTimes(1);
+    await expect(ipc.retryFailedWrites()).resolves.toBeUndefined();
+    expect(
+      persistor.bulkSetItem.mock.calls.map(
+        ([items]) => (items as Array<{ key: string[] }>)[0]!.key,
+      ),
+    ).toEqual([["a"], ["a"], ["b"]]);
   });
 
   it("does not partially apply ops after the failure point within the same diff", async () => {
@@ -354,9 +355,32 @@ describe("ReduxPersistorIPC: atomicity under partial failure (force-close simula
 
     const ops = Array.from({ length: 600 }, (_, i) => set([`k${i}`], `v${i}`));
     ipc.applyDiffOperations("test", ops);
-    await ipc.finalizeWrite();
+    await expect(ipc.finalizeWrite()).rejects.toThrow("disk error");
 
     expect(persistor.bulkSetItem).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks later writes until retry and replays the whole transaction", async () => {
+    const persistor = createBulkPersistor();
+    const decision = Promise.withResolvers<boolean>();
+    retry.mockReturnValueOnce(decision.promise);
+    persistor.bulkRemoveItem.mockRejectedValueOnce(new Error("no space left on device"));
+    const { ipc, levelPersist } = await setupIPC(persistor);
+    ipc.applyDiffOperations("test", [set(["a"], 1), remove(["b"])]);
+    ipc.applyDiffOperations("test", [set(["a"], 2)]);
+    const done = ipc.finalizeWrite();
+    await vi.waitFor(() => expect(retry).toHaveBeenCalledOnce());
+    expect(levelPersist.rollbackTransaction).toHaveBeenCalledOnce();
+    expect(persistor.bulkSetItem).toHaveBeenCalledOnce();
+    decision.resolve(true);
+    await done;
+    expect(
+      persistor.bulkSetItem.mock.calls.map(
+        ([items]) => (items as Array<{ value: string }>)[0]!.value,
+      ),
+    ).toEqual(["1", "1", "2"]);
+    expect(persistor.bulkRemoveItem).toHaveBeenCalledTimes(2);
+    expect(levelPersist.commitTransaction).toHaveBeenCalledTimes(2);
   });
 
   it("queue stays in order: a later diff is not processed before an earlier one finishes", async () => {

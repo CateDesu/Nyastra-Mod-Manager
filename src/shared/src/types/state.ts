@@ -109,3 +109,18 @@ export function isClobberedKeySegment(segment: string): boolean {
   }
   return false;
 }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function parseStateBackup(text: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(text);
+  if (!isRecord(parsed)) throw new Error("Expected an object at the backup root");
+  for (const [hive, value] of Object.entries(parsed)) {
+    if (!isRecord(value)) {
+      throw new Error(`Expected an object for the ${hive} hive`);
+    }
+  }
+  return parsed;
+}

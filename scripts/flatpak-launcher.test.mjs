@@ -11,7 +11,7 @@ test("Flatpak launcher preserves options and translates NXM links", (t) => {
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   writeFileSync(
     path.join(directory, "zypak-wrapper"),
-    `#!${process.execPath}\nconsole.log(JSON.stringify(process.argv.slice(2)));\n`,
+    `#!${process.execPath}\nif (process.env.ELECTRON_RUN_AS_NODE || process.env.NODE_OPTIONS) process.exit(1);console.log(JSON.stringify(process.argv.slice(2)));\n`,
     { mode: 0o755 },
   );
   const launcher = fileURLToPath(new URL("../flatpak/run.sh", import.meta.url));
@@ -23,7 +23,7 @@ test("Flatpak launcher preserves options and translates NXM links", (t) => {
   ]) {
     const actual = JSON.parse(
       execFileSync("/bin/sh", [launcher, ...args], {
-        env: { PATH: directory },
+        env: { ELECTRON_RUN_AS_NODE: "1", NODE_OPTIONS: "--no-warnings", PATH: directory },
         encoding: "utf8",
       }),
     );

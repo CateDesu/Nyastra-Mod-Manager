@@ -78,6 +78,7 @@ import type { IInstallOptions } from "../types/IInstallOptions";
 import type { IMod } from "../types/IMod";
 import type { IModProps } from "../types/IModProps";
 import type { IModSource } from "../types/IModSource";
+import { switchModVersion } from "../util/changeProfileMods";
 import combineMods from "../util/combine";
 import filterModInfo from "../util/filterModInfo";
 import groupMods from "../util/modGrouping";
@@ -1360,20 +1361,16 @@ export class ModList extends ComponentEx<IProps, IComponentState> {
     if (modId === altId) return;
     const { api } = this.context;
     const downloaded = this.state.modsWithState[altId]?.state === "downloaded";
-    setModsEnabled(api, profileId, [modId], false).then(() => {
-      if (downloaded) {
-        api.events.emit(
-          "start-install-download",
-          altId,
-          { profileId, allowAutoEnable: false },
-          (err, id) => {
-            if (!err && id) void setModsEnabled(api, profileId, [id], true);
-          },
-        );
-      } else {
-        void setModsEnabled(api, profileId, [altId], true);
-      }
-    });
+    const select = (id: string) => switchModVersion(api, profileId, modId, id);
+    if (!downloaded) return select(altId);
+    api.events.emit(
+      "start-install-download",
+      altId,
+      { profileId, allowAutoEnable: false },
+      (err, id) => {
+        if (!err && id) void select(id);
+      },
+    );
   };
 
   private editDescription = (modId: string) => {
@@ -1420,7 +1417,7 @@ export class ModList extends ComponentEx<IProps, IComponentState> {
 
   private setModsEnabled(modIds: string[], enabled: boolean) {
     const { profileId } = this.props;
-    return setModsEnabled(this.context.api, profileId, modIds, enabled);
+    return setModsEnabled(this.context.api, profileId, modIds, enabled, { reason: "user_manual" });
   }
 
   private installIfNecessary(modId: string, profileId: string): Promise<string> {

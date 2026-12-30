@@ -8,7 +8,7 @@ import { test } from "../../../test-utils/deploymentTest";
 import { UserCanceled } from "../../../util/CustomErrors";
 import * as fileSystem from "../../../util/fs";
 import { transferPath } from "../../../util/transferPath";
-import { fallbackPurgeType, saveActivation } from "./activationStore";
+import { fallbackPurgeType, loadActivation, saveActivation } from "./activationStore";
 import * as methods from "./deploymentMethods";
 
 afterEach(() => vi.restoreAllMocks());
@@ -179,4 +179,105 @@ for (const mode of [0, 0o400]) {
     }
     expect(fs.readFileSync(path.join(restricted, "file.txt"), "utf8")).toBe("only copy");
   });
+}
+
+for (const ambiguous of [false, true]) {
+  test(
+    "fallback purge resolves the full Windows path, ambiguous=" + ambiguous,
+    async ({ makeDeployment }) => {
+      const h = makeDeployment({ files: { "textures/Armor.dds": "mod" } });
+      h.setState((s) => {
+        s.app = { ...s.app, instanceId: "fixture" };
+      });
+      const deployed = h.inGame("SELECTED/Textures/armor.dds");
+      fs.mkdirSync(path.dirname(deployed), { recursive: true });
+      fs.linkSync(path.join(h.stagingDir, "SomeMod/textures/Armor.dds"), deployed);
+      const file = {
+        relPath: "textures/Armor.dds",
+        target: "Selected",
+        source: "SomeMod",
+        time: fs.statSync(deployed).mtimeMs,
+      };
+      if (ambiguous) fs.writeFileSync(h.inGame("SELECTED/Textures/Armor.dds"), "another");
+      await saveActivation("skyrimse", "", "fixture", h.gameDir, h.stagingDir, [file], h.method.id);
+      const manifest = h.inGame("vortex.deployment.json");
+      const before = fs.readFileSync(manifest);
+      const purge = fallbackPurgeType(h.api, h.method, "skyrimse", "", h.gameDir, h.stagingDir);
+      if (ambiguous) {
+        await expect(purge).rejects.toMatchObject({ code: "EEXIST" });
+        expect(fs.readFileSync(manifest)).toEqual(before);
+        expect(fs.readFileSync(deployed, "utf8")).toBe("mod");
+        expect(fs.readFileSync(h.inGame("SELECTED/Textures/Armor.dds"), "utf8")).toBe("another");
+      } else {
+        await purge;
+        expect(fs.existsSync(manifest)).toBe(false);
+        expect(fs.existsSync(deployed)).toBe(false);
+      }
+      expect(fs.readFileSync(path.join(h.stagingDir, "SomeMod/textures/Armor.dds"), "utf8")).toBe(
+        "mod",
+      );
+    },
+  );
+}
+
+test("a missing fallback path keeps the manifest and other links intact", async ({
+  makeDeployment,
+}) => {
+  const h = makeDeployment({ files: { "present.ini": "present", "missing.ini": "missing" } });
+  h.setState((s) => {
+    s.app = { ...s.app, instanceId: "fixture" };
+  });
+  const files = await h.deploy();
+  await saveActivation("skyrimse", "", "fixture", h.gameDir, h.stagingDir, files, h.method.id);
+  const manifest = h.inGame("vortex.deployment.json");
+  const before = fs.readFileSync(manifest);
+  fs.unlinkSync(h.inGame("missing.ini"));
+  await expect(
+    fallbackPurgeType(h.api, h.method, "skyrimse", "", h.gameDir, h.stagingDir),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+  expect(fs.readFileSync(manifest)).toEqual(before);
+  expect(fs.readFileSync(h.inGame("present.ini"), "utf8")).toBe("present");
+});
+
+for (const owner of ["review", "foreign"]) {
+  test(
+    "partial fallback purge retains failed entries and their owner " + owner,
+    async ({ makeDeployment }) => {
+      const h = makeDeployment({ files: { "slow.ini": "slow", "denied.ini": "denied" } });
+      const files = await h.deploy();
+      vi.spyOn(h.api.store, "getState").mockReturnValue({
+        ...h.api.store.getState(),
+        app: { instanceId: "review" },
+      } as any);
+      vi.spyOn(h.api.store, "dispatch").mockResolvedValue({ action: "Purge" } as never);
+      vi.spyOn(methods, "getActivator").mockReturnValue(h.method);
+      await saveActivation("skyrimse", "", owner, h.gameDir, h.stagingDir, files, h.method.id);
+      const unlink = fileSystem.unlinkAsync;
+      const denied = Object.assign(new Error("permission denied"), { code: "EACCES" });
+      const spy = vi
+        .spyOn(fileSystem, "unlinkAsync")
+        .mockImplementation((file, ...args) =>
+          file === h.inGame("denied.ini")
+            ? Bluebird.reject(denied)
+            : Bluebird.delay(10).then(() => unlink(file, ...args)),
+        );
+      const purge = () =>
+        owner === "foreign"
+          ? loadActivation(h.api, "skyrimse", "", h.gameDir, h.stagingDir, h.method)
+          : fallbackPurgeType(h.api, h.method, "skyrimse", "", h.gameDir, h.stagingDir);
+      await expect(purge()).rejects.toBeInstanceOf(owner === "foreign" ? UserCanceled : Error);
+      spy.mockRestore();
+      expect(fs.existsSync(h.inGame("slow.ini"))).toBe(false);
+      expect(JSON.parse(fs.readFileSync(h.inGame("vortex.deployment.json"), "utf8"))).toMatchObject(
+        {
+          instance: owner,
+          deploymentMethod: h.method.id,
+          files: [{ relPath: "denied.ini" }],
+        },
+      );
+      await purge();
+      expect(fs.existsSync(h.inGame("denied.ini"))).toBe(false);
+      expect(fs.existsSync(h.inGame("vortex.deployment.json"))).toBe(false);
+    },
+  );
 }

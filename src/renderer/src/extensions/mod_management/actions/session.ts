@@ -33,6 +33,7 @@ export interface IDeploymentFailure {
   relPath: string;
   /** absolute path of the file in the game directory, for revealing it */
   outputPath: string;
+  errorCode?: string;
 }
 
 /** Replaces the files a deployment couldn't place. */

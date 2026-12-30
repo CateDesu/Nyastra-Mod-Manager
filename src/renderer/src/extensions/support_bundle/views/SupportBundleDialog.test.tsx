@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { SUPPORT_URL } from "@vortex/shared";
 import { UserCanceled } from "@vortex/shared/errors";
 import React from "react";
 import { Provider } from "react-redux";
@@ -8,7 +9,7 @@ import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import type { IState } from "../../../types/IState";
 import type { ISupportBundle } from "../util/prepareSupportBundle";
-import { SUPPORT_DISCORD_URL, SUPPORT_FORUM_URL, SupportBundleDialog } from "./SupportBundleDialog";
+import { SupportBundleDialog } from "./SupportBundleDialog";
 
 const { prepareMock } = vi.hoisted(() => ({ prepareMock: vi.fn() }));
 
@@ -96,14 +97,13 @@ describe("SupportBundleDialog", () => {
     expect(screen.getByTestId("support-bundle-open")).toBeDisabled();
   });
 
-  it("opens the forum and Discord links in the system browser", async () => {
+  it("opens only the program issue tracker and leaves archive sharing to the user", async () => {
     renderDialog(vi.fn());
-
-    await userEvent.click(screen.getByTestId("support-bundle-link-forums"));
-    await userEvent.click(screen.getByTestId("support-bundle-link-discord"));
-
-    expect(shell().openUrl).toHaveBeenNthCalledWith(1, SUPPORT_FORUM_URL);
-    expect(shell().openUrl).toHaveBeenNthCalledWith(2, SUPPORT_DISCORD_URL);
+    expect(shell().openUrl).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByTestId("support-bundle-link-issues"));
+    expect(shell().openUrl).toHaveBeenCalledExactlyOnceWith(SUPPORT_URL);
+    expect(screen.queryByTestId("support-bundle-link-forums")).toBeNull();
+    expect(screen.queryByTestId("support-bundle-link-discord")).toBeNull();
   });
 
   it("reveals the archive without deleting it when Open is clicked", async () => {

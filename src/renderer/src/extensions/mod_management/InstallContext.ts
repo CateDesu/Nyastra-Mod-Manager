@@ -26,6 +26,7 @@ import { setModsEnabled } from "../profile_management/actions/profiles";
 import {
   addMod,
   removeMod,
+  setModAttribute,
   setModAttributes,
   setModInstallationPath,
   setModState,
@@ -35,6 +36,10 @@ import type { NotificationAggregator } from "./NotificationAggregator";
 import type { IInstallContext, InstallOutcome } from "./types/IInstallContext";
 import type { IMod, ModState } from "./types/IMod";
 import getModName from "./util/modName";
+
+export function dependencyOwnerKey(gameId: string, sourceModId: string) {
+  return JSON.stringify([gameId, sourceModId]);
+}
 
 class InstallContext implements IInstallContext {
   private mAddMod: (mod: IMod) => void;
@@ -75,7 +80,9 @@ class InstallContext implements IInstallContext {
   private mApi: IExtensionApi;
   private mStartTime: number;
   private mNotificationAggregator?: NotificationAggregator;
-  private mSourceModId?: string;
+  private mAggregationId?: string;
+  private mReplacement?: IMod;
+  public readonly dispatch: (action: any) => void;
   private mActionBuffer: any[] | null = null;
 
   // Successive auto-enabled installs share this toast id, so a batch (many mods installed in
@@ -95,7 +102,7 @@ class InstallContext implements IInstallContext {
     this.mStartTime = Date.now();
     this.mApi = api;
     this.mNotificationAggregator = notificationAggregator;
-    this.mSourceModId = sourceModId;
+    this.mAggregationId = sourceModId && dependencyOwnerKey(gameMode, sourceModId);
     const store = api.store;
     const dispatch = store.dispatch;
     const doDispatch = (action: any) => {
@@ -105,7 +112,8 @@ class InstallContext implements IInstallContext {
         dispatch(action);
       }
     };
-    this.mAddMod = (mod) => dispatch(addMod(gameMode, mod));
+    this.dispatch = doDispatch;
+    this.mAddMod = (mod) => doDispatch(addMod(gameMode, mod));
     this.mRemoveMod = (modId) => dispatch(removeMod(gameMode, modId));
     this.mAddNotification = (notification) => api.sendNotification(notification);
     this.mUpdateNotification = (id: string, progress: number, message: string) =>
@@ -142,8 +150,8 @@ class InstallContext implements IInstallContext {
       }
     };
     this.mSetModInstallationPath = (id, installPath) =>
-      dispatch(setModInstallationPath(gameMode, id, installPath));
-    this.mSetModType = (id, modType) => dispatch(setModType(gameMode, id, modType));
+      doDispatch(setModInstallationPath(gameMode, id, installPath));
+    this.mSetModType = (id, modType) => doDispatch(setModType(gameMode, id, modType));
     this.mEnableMod = (modId: string) => {
       const state: IState = store.getState();
       const profileId = state.settings.profiles.lastActiveProfile[this.mGameId];
@@ -212,8 +220,8 @@ class InstallContext implements IInstallContext {
         );
         if (noti != null) {
           // Route through aggregator if available and aggregating
-          if (this.mNotificationAggregator && this.mSourceModId) {
-            const aggregationId = `install-dependencies-${this.mSourceModId}`;
+          const aggregationId = this.mAggregationId;
+          if (this.mNotificationAggregator && aggregationId) {
             if (this.mNotificationAggregator.isAggregating(aggregationId)) {
               this.mNotificationAggregator.addNotification(
                 aggregationId,
@@ -253,7 +261,10 @@ class InstallContext implements IInstallContext {
     gameId: string,
     archiveId: string,
     installKind: ModInstallKind = "fresh",
+    replacement?: IMod,
   ): void {
+    this.mReplacement = replacement;
+    if (replacement) this.beginBatch();
     this.mAddMod({
       id,
       type: "",
@@ -287,6 +298,12 @@ class InstallContext implements IInstallContext {
     if (outcome === "ignore") {
       // nop
     } else if (outcome === "success") {
+      if (this.mReplacement) {
+        info = { ...info };
+        for (const action of this.mActionBuffer ?? []) {
+          if (action.type === setModAttribute.toString()) delete info[action.payload.attribute];
+        }
+      }
       this.mSetModState(this.mAddedId, "installed");
 
       this.mSetModAttributes(this.mAddedId, {
@@ -301,15 +318,20 @@ class InstallContext implements IInstallContext {
         ...info,
       });
 
-      if (this.mIsDownload(this.mArchiveId)) {
-        this.mSetDownloadInstalled(this.mArchiveId, this.mGameId, this.mAddedId);
-      }
+      if (!this.mReplacement) this.markDownloadInstalled();
     } else {
       this.mFailReason = reason;
       this.mFailError = error;
-      if (this.mAddedId !== undefined) {
-        this.mRemoveMod(this.mAddedId);
+      const current = this.mApi.getState().persistent.mods[this.mGameId]?.[this.mAddedId];
+      if (
+        this.mAddedId !== undefined &&
+        this.mActionBuffer === null &&
+        current?.archiveId === this.mArchiveId
+      ) {
+        if (this.mReplacement) this.mAddMod({ ...this.mReplacement, id: this.mAddedId });
+        else this.mRemoveMod(this.mAddedId);
       }
+      this.mActionBuffer = null;
     }
     this.mInstallOutcome = outcome;
 
@@ -331,8 +353,14 @@ class InstallContext implements IInstallContext {
     }
   }
 
+  public markDownloadInstalled(): void {
+    if (this.mIsDownload(this.mArchiveId)) {
+      this.mSetDownloadInstalled(this.mArchiveId, this.mGameId, this.mAddedId);
+    }
+  }
+
   public beginBatch(): void {
-    this.mActionBuffer = [];
+    this.mActionBuffer ??= [];
   }
 
   public flushBatch(): any[] {
@@ -361,8 +389,8 @@ class InstallContext implements IInstallContext {
     log("error", "install error", { message, details, replace });
 
     // Use NotificationAggregator if available and aggregating for this source mod
-    if (this.mNotificationAggregator && this.mSourceModId) {
-      const aggregationId = `install-dependencies-${this.mSourceModId}`;
+    const aggregationId = this.mAggregationId;
+    if (this.mNotificationAggregator && aggregationId) {
       if (this.mNotificationAggregator.isAggregating(aggregationId)) {
         // Pass the original details (Error or string) to preserve stack traces
         this.mNotificationAggregator.addNotification(

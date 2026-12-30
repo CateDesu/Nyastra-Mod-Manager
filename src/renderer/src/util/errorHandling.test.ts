@@ -15,10 +15,17 @@ import { log } from "./log";
 //  - ./application avoids reading real app state for the version string
 vi.mock("./log", () => ({ log: vi.fn() }));
 vi.mock("./genHash", () => ({ genHash: vi.fn() }));
-vi.mock("./application", () => ({ getApplication: () => ({ version: "1.2.3" }) }));
+const quit = vi.hoisted(() => vi.fn());
+vi.mock("./application", () => ({ getApplication: () => ({ version: "1.2.3", quit }) }));
 vi.mock("@vortex/shared/telemetry", () => ({ recordErrorOnSpan: vi.fn() }));
 
-import { reportRenderError, resolveAllowReport } from "./errorHandling";
+import {
+  didIgnoreError,
+  isOutdated,
+  reportRenderError,
+  resolveAllowReport,
+  terminate,
+} from "./errorHandling";
 
 const errorInfo = { componentStack: "\n    in Foo\n    in Bar" };
 
@@ -115,5 +122,53 @@ describe("resolveAllowReport", () => {
 
   it("leaves the decision undefined when nothing determines it", () => {
     expect(resolveAllowReport(err({}))).toBeUndefined();
+  });
+});
+
+describe("local crash dialog", () => {
+  it("defaults to Quit and retains details and local logging", async () => {
+    const showMessageBox = vi
+      .fn()
+      .mockResolvedValueOnce({ response: 0 })
+      .mockResolvedValueOnce({ response: 1 });
+    const original = window.api.dialog;
+    Object.assign(window.api, { dialog: { showMessageBox } });
+    try {
+      const error = { message: "broken", stack: "fixture stack" };
+      expect(() => terminate(error, undefined, true)).toThrow("canceled by user");
+      await vi.waitFor(() => expect(quit).toHaveBeenCalledWith(1));
+      expect(isOutdated()).toBe(false);
+      expect(log).toHaveBeenCalledWith(
+        "error",
+        "unrecoverable error",
+        expect.objectContaining({ error }),
+      );
+      expect(showMessageBox.mock.calls[0][0]).toMatchObject({
+        buttons: ["Show Details", "Ignore", "Quit"],
+        defaultId: 2,
+      });
+      expect(showMessageBox.mock.calls[1][0]).toMatchObject({
+        buttons: ["Ignore", "Quit"],
+        defaultId: 1,
+        detail: "fixture stack",
+      });
+    } finally {
+      Object.assign(window.api, { dialog: original });
+    }
+  });
+
+  it("requires confirmation before ignoring a crash", async () => {
+    quit.mockClear();
+    const showMessageBox = vi.fn().mockResolvedValue({ response: 1, checkboxChecked: false });
+    const original = window.api.dialog;
+    Object.assign(window.api, { dialog: { showMessageBox } });
+    try {
+      expect(() => terminate({ message: "broken" }, undefined)).toThrow("canceled by user");
+      await vi.waitFor(() => expect(didIgnoreError()).toBe(true));
+      expect(showMessageBox.mock.calls[1][0]).toMatchObject({ buttons: ["Quit", "I understand"] });
+      expect(quit).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(window.api, { dialog: original });
+    }
   });
 });

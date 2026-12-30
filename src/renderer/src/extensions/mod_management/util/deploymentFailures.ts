@@ -53,6 +53,17 @@ export function reportDeploymentFailures(api: IExtensionApi, failures: IDeployme
   const t = api.translate;
   const grouped = byMod(failures);
   const truncated = failures.length >= MAX_STORED_DEPLOYMENT_FAILURES;
+  const guidance: string[] = [];
+  if (failures.some((failure) => failure.errorCode === "EXDEV")) {
+    guidance.push(
+      t(
+        "EXDEV: Hardlinks cannot cross filesystems. Move the mod staging folder to the same filesystem as the affected game output folder, then deploy again.",
+      ),
+    );
+  }
+  if (failures.some((failure) => failure.errorCode !== "EXDEV")) {
+    guidance.push(t("Another program may have files open. Close it and deploy again."));
+  }
 
   api.sendNotification({
     id: DEPLOYMENT_FAILED_NOTIFICATION_ID,
@@ -67,7 +78,8 @@ export function reportDeploymentFailures(api: IExtensionApi, failures: IDeployme
               `[b]${mod}[/b]`,
               ...modFailures.map(
                 (failure) =>
-                  `[url=cb://reveal/${encodeURIComponent(failure.outputPath)}]${failure.relPath}[/url]`,
+                  `[url=cb://reveal/${encodeURIComponent(failure.outputPath)}]${failure.relPath}[/url]` +
+                  (failure.errorCode === "EXDEV" ? " EXDEV" : ""),
               ),
             ].join("<br/>"),
           );
@@ -78,10 +90,7 @@ export function reportDeploymentFailures(api: IExtensionApi, failures: IDeployme
               "Files could not be deployed",
               {
                 bbcode:
-                  t(
-                    "These files could not be written to the game directory, usually because " +
-                      "another application had them open. Close it and deploy again.",
-                  ) +
+                  guidance.join("<br/><br/>") +
                   "<br/><br/>" +
                   modSections.join("<br/><br/>") +
                   (truncated

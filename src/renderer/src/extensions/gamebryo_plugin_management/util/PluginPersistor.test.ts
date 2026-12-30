@@ -106,6 +106,19 @@ describe("PluginPersistor", () => {
     }
   });
 
+  it("waits for the plugin file and retries a failed write on the next flush", async () => {
+    const order = path.join(paths.pluginDir, "loadorder.txt");
+    nodeFs.unlinkSync(order);
+    nodeFs.mkdirSync(order);
+    await persistor.setItem(["old.esp", "enabled"], "false");
+    await expect(persistor.flush()).rejects.toThrow();
+    nodeFs.rmdirSync(order);
+    await persistor.flush();
+    expect(nodeFs.readFileSync(path.join(paths.pluginDir, "plugins.txt"), "latin1")).toContain(
+      "\r\nOld.esp\r\n",
+    );
+  });
+
   it("does not rehydrate state from a known-plugins refresh", async () => {
     const callsBefore = hydrateSpy.mock.calls.length;
 
@@ -211,6 +224,8 @@ describe("PluginPersistor", () => {
       expect(onExternalChange).toHaveBeenCalledTimes(1);
       expect(persistor.entry("new.esp").enabled).toBeUndefined();
       expect(persistor.entry("old.esp").enabled).toBe(true);
+      await expect(persistor.flush()).rejects.toThrow("conflict");
+      expect(nodeFs.readFileSync(pluginsFile(), "latin1")).toBe("*New.esp\r\n");
       choose("keep");
     });
 

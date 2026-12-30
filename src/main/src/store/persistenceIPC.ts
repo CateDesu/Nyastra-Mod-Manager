@@ -44,11 +44,15 @@ export function setupPersistenceIPC(persistor: ReduxPersistorIPC): void {
     (event: Electron.IpcMainEvent, hive: PersistedHive, operations: DiffOperation[]) => {
       try {
         persistor.applyDiffOperations(hive, operations);
-      } finally {
         event.returnValue = true;
+      } catch (error) {
+        log("error", "Could not queue persistence operations", error);
+        event.returnValue = false;
       }
     },
   );
+
+  betterIpcMain.handle("persist:finalize", () => persistor.finalizeWrite());
 
   // Handle hydration request from renderer at startup
   // Auto-discovers all hives in the database and registers them

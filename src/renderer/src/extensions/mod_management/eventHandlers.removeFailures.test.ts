@@ -26,6 +26,10 @@ test("mixed removal failures retain failed mods and persist completed removals f
     await h.emitAndAwait(event, ...args);
     return [];
   });
+  const will = vi.fn();
+  const did = vi.fn();
+  h.api.events.on("will-remove-mods", will);
+  h.api.events.on("did-remove-mods", did);
   let finished = 0;
   const results: Array<Error | null> = [];
   h.api.events.on("did-remove-mods", () => {
@@ -52,6 +56,8 @@ test("mixed removal failures retain failed mods and persist completed removals f
 
     expect(Object.keys(h.getState().persistent.mods.skyrimse)).toEqual(["blocked"]);
     expect(results).toEqual([failure]);
+    expect(will.mock.calls[0][1]).toEqual(ids);
+    expect(did.mock.calls[0][1]).toBe(will.mock.calls[0][1]);
     expect(nodeFs.readFileSync(path.join(root, "blocked", "mod.ini"), "utf8")).toBe("blocked");
     expect(nodeFs.existsSync(path.join(root, "removed-a"))).toBe(false);
     expect(nodeFs.existsSync(path.join(root, "removed-b"))).toBe(false);
@@ -137,3 +143,64 @@ test("removal without a callback reports failure through the existing error noti
   expect(h.getState().persistent.mods.skyrimse.blocked).toBeDefined();
   expect(manager.markRecentRemoval).not.toHaveBeenCalled();
 });
+
+test("removal rechecks shared folder ownership after the public hook", async ({ makeApi }) => {
+  const root = nodeFs.mkdtempSync(path.join(os.tmpdir(), "nyastra-shared-"));
+  const mod = makeMod({ id: "a", installationPath: "shared" });
+  const h = makeApi({ mods: { skyrimse: { a: mod } }, installPath: { skyrimse: root } });
+  const manager = { markRecentRemoval: vi.fn() } as unknown as InstallManager;
+  const file = path.join(root, "shared", "data");
+  nodeFs.mkdirSync(path.dirname(file));
+  nodeFs.writeFileSync(file, "retained");
+  vi.spyOn(h.api, "emitAndAwait").mockImplementation(async (event) => {
+    if (event === "will-remove-mod")
+      h.setState((s) => {
+        s.persistent.mods.skyrimse.b = { ...mod, id: "b" };
+      });
+    return [];
+  });
+  try {
+    const error = await new Promise<Error>((done) =>
+      onRemoveMods(h.api, [], manager, "skyrimse", ["a"], done),
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect(nodeFs.readFileSync(file, "utf8")).toBe("retained");
+    expect(h.getState().persistent.mods.skyrimse.a).toEqual(mod);
+  } finally {
+    nodeFs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+for (const timing of ["before", "during hook"]) {
+  test("retained symlink protects its staging target " + timing, async ({ makeApi }) => {
+    const root = nodeFs.mkdtempSync(path.join(os.tmpdir(), "nyastra-shared-link-"));
+    const real = path.join(root, "Real");
+    const link = path.join(root, "KeepLink");
+    const mods = {
+      a: makeMod({ id: "a", archiveId: "same", installationPath: "Real" }),
+      b: makeMod({ id: "b", archiveId: "same", installationPath: "KeepLink" }),
+    };
+    const h = makeApi({ mods: { skyrimse: mods }, installPath: { skyrimse: root } });
+    const manager = { markRecentRemoval: vi.fn() } as unknown as InstallManager;
+    try {
+      nodeFs.mkdirSync(real);
+      nodeFs.writeFileSync(path.join(real, "data"), "retained");
+      if (timing === "before") nodeFs.symlinkSync("Real", link, "dir");
+      vi.spyOn(h.api, "emitAndAwait").mockImplementation(async (event) => {
+        if (event === "will-remove-mod" && timing === "during hook")
+          nodeFs.symlinkSync("Real", link, "dir");
+        return [];
+      });
+      const error = await new Promise<Error>((done) =>
+        onRemoveMods(h.api, [], manager, "skyrimse", ["a"], done),
+      );
+      expect(error.message).toContain("shared");
+      expect(nodeFs.readFileSync(path.join(link, "data"), "utf8")).toBe("retained");
+      expect(nodeFs.readFileSync(path.join(real, "data"), "utf8")).toBe("retained");
+      expect(h.getState().persistent.mods.skyrimse).toEqual(mods);
+      expect(manager.markRecentRemoval).not.toHaveBeenCalled();
+    } finally {
+      nodeFs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+}

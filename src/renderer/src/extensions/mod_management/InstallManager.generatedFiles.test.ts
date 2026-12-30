@@ -25,6 +25,7 @@ import { downloadPathForGame } from "../../util/selectors";
 import { getModTypeExtensions } from "../gamemode_management/util/modTypeExtensions";
 import * as profileActions from "../profile_management/actions/profiles";
 import { profilesReducer } from "../profile_management/reducers/profiles";
+import { VORTEX_OVERRIDE_INSTRUCTIONS_FILENAME } from "./constants";
 import InstallManager from "./InstallManager";
 import type { IInstruction } from "./types/IInstallResult";
 import { registerAttributeExtractor } from "./util/filterModInfo";
@@ -98,6 +99,11 @@ async function fixture(recommended = false, nested = false) {
   if (nested) await new Zip().add(nestedArchive, [source]);
   await new Zip().add(archive, nested ? [source, nestedArchive] : [source, other]);
   const archiveBefore = fs.readFileSync(archive);
+  h.api.genMd5Hash = () =>
+    PromiseBB.resolve({
+      md5sum: "0123456789abcdef0123456789abcdef",
+      numBytes: archiveBefore.length,
+    });
   h.setState((state) => {
     state.persistent.downloads.files.archive = makeDownload({
       id: "archive",
@@ -486,3 +492,80 @@ for (const canceled of [false, true]) {
     }
   });
 }
+
+test("only the collection dependency ignores archive layout overrides during a simultaneous manual install", async () => {
+  const h = await fixture();
+  const override = path.join(h.root, VORTEX_OVERRIDE_INSTRUCTIONS_FILENAME);
+  const manual = path.join(h.root, "manual.zip");
+  const waiting = deferred();
+  const release = deferred();
+  const layouts = new Map<string, boolean>();
+  try {
+    fs.writeFileSync(
+      override,
+      JSON.stringify([{ type: "copy", source: "payload.txt", destination: "overridden.txt" }]),
+    );
+    await new Zip().add(h.archive, [override]);
+    fs.copyFileSync(h.archive, manual);
+    h.manager.addInstaller(
+      "layout",
+      -1,
+      async () => ({ supported: true, requiredFiles: [] }),
+      async (_files, _temp, _game, _progress, _choices, _unattended, archive, details) => {
+        layouts.set(archive, details.hasInstructionsOverrideFile);
+        if (archive === h.archive) {
+          waiting.resolve();
+          await release.promise;
+        }
+        return {
+          instructions: [
+            { type: "copy", source: "payload.txt", destination: "normal.txt" },
+            {
+              type: "copy",
+              source: VORTEX_OVERRIDE_INSTRUCTIONS_FILENAME,
+              destination: "metadata.json",
+            },
+            {
+              type: "copy",
+              source: VORTEX_OVERRIDE_INSTRUCTIONS_FILENAME,
+              destination: "metadata2.json",
+            },
+          ],
+        };
+      },
+    );
+    const attempt = h.start();
+    await waiting.promise;
+    const callback = vi.fn();
+    await new Promise<void>((resolve) =>
+      h.manager.install(
+        null,
+        manual,
+        [h.game],
+        h.api,
+        {},
+        false,
+        false,
+        (err, id) => {
+          callback(err, id);
+          resolve();
+        },
+        h.game,
+      ),
+    );
+    expect(callback).toHaveBeenCalledExactlyOnceWith(null, "manual");
+    release.resolve();
+    await attempt;
+    await h.drain();
+    h.checkIdle();
+    expect(layouts.get(h.archive)).toBe(false);
+    expect(layouts.get(manual)).toBe(true);
+    expect(fs.readdirSync(path.join(h.staging, "member"))).toEqual(["normal.txt"]);
+    expect(fs.readdirSync(path.join(h.staging, "manual"))).toEqual(["overridden.txt"]);
+    expect(fs.readFileSync(path.join(h.staging, "member/normal.txt"), "utf8")).toBe(h.payload);
+    expect(fs.readFileSync(path.join(h.staging, "manual/overridden.txt"), "utf8")).toBe(h.payload);
+  } finally {
+    release.resolve();
+    await h.cleanup();
+  }
+});

@@ -26,6 +26,7 @@ import { getGame } from "../../gamemode_management/util/getGame";
 import type { IDeploymentManifest, ManifestFormat } from "../types/IDeploymentManifest";
 import type { IDeployedFile, IDeploymentMethod } from "../types/IDeploymentMethod";
 import { getActivator, getCurrentActivator } from "./deploymentMethods";
+import { deployedFilePath, isWindowsGame } from "./deploymentNormalize";
 import format_1 from "./manifest_formats/format_1";
 
 const CURRENT_VERSION = 1;
@@ -105,25 +106,47 @@ function readManifest(data: string | Buffer): IDeploymentManifest {
   return repairManifest(parsed);
 }
 
-export function purgeDeployedFiles(basePath: string, files: IDeployedFile[]): Promise<void> {
-  return Promise.all(
-    files.map((file) => {
-      const fullPath = path.join(basePath, file.target || "", file.relPath);
-      return fs
-        .statAsync(fullPath)
-        .then((stats) => {
-          // the timestamp from stat has ms precision but the one from the manifest doesn't
-          return Math.abs(stats.mtime.getTime() - file.time) < 1000
-            ? fs.unlinkAsync(fullPath)
-            : Promise.resolve();
-        })
-        .catch((err: unknown) => {
-          if (getErrorCode(err) !== "ENOENT") {
-            return Promise.reject(err);
-          } // otherwise ignore
-        });
+export async function purgeDeployedFiles(
+  basePath: string,
+  files: IDeployedFile[],
+  gameId?: string,
+  saveProgress?: (remaining: IDeployedFile[]) => PromiseLike<unknown>,
+): Promise<void> {
+  const insensitive = gameId !== undefined && isWindowsGame(gameId);
+  const cache = new Map<string, Promise<string[]>>();
+  // Check the entire manifest before any unlink can invalidate it.
+  const paths = await Promise.all(
+    files.map(async (file) => {
+      const fullPath = await deployedFilePath(basePath, file, insensitive, cache);
+      let stats: fs.Stats;
+      try {
+        stats = await fs.statAsync(fullPath);
+      } catch (err) {
+        // Standalone cleanup has no game manifest to retire.
+        if (gameId === undefined && getErrorCode(err) === "ENOENT") return undefined;
+        throw err;
+      }
+      // The manifest has less timestamp precision than stat.
+      return Math.abs(stats.mtime.getTime() - file.time) < 1000 ? fullPath : undefined;
     }),
-  ).then(() => undefined);
+  );
+  const removed = new Set<string>();
+  let failure: Error | undefined;
+  await Promise.all(
+    [...new Set(paths)].map(async (file) => {
+      if (!file) return;
+      try {
+        await fs.unlinkAsync(file);
+        removed.add(file);
+      } catch (err) {
+        failure ??= unknownToError(err);
+      }
+    }),
+  );
+  if (failure) {
+    if (removed.size) await saveProgress?.(files.filter((_, i) => !removed.has(paths[i])));
+    throw failure;
+  }
 }
 
 function queryPurgeTextSafe(t: TFunction) {
@@ -156,12 +179,32 @@ function queryPurgeTextUnsafe(t: TFunction) {
   );
 }
 
-function queryPurge(
+export function purgeManifest(
   api: IExtensionApi,
-  basePath: string,
-  files: IDeployedFile[],
+  gameId: string,
+  modType: string,
+  deployPath: string,
+  stagingPath: string,
+  manifest: IDeploymentManifest,
+  prompt: boolean,
   safe: boolean,
-): Promise<void> {
+) {
+  const purge = () =>
+    purgeDeployedFiles(deployPath, manifest.files, gameId, (remaining) =>
+      saveActivation(
+        gameId,
+        modType,
+        manifest.instance,
+        deployPath,
+        stagingPath,
+        remaining,
+        manifest.deploymentMethod,
+      ),
+    );
+  return prompt ? queryPurge(api, purge, safe) : purge();
+}
+
+function queryPurge(api: IExtensionApi, purge: () => Promise<void>, safe: boolean): Promise<void> {
   const t = api.translate;
   const text = safe ? queryPurgeTextSafe(t) : queryPurgeTextUnsafe(t);
   return Promise.resolve(
@@ -177,7 +220,7 @@ function queryPurge(
     ),
   ).then((result) => {
     if (result.action === "Purge") {
-      return purgeDeployedFiles(basePath, files).catch((err: unknown) => {
+      return purge().catch((err: unknown) => {
         api.showErrorNotification("Purging failed", err, {
           allowReport: false,
         });
@@ -296,10 +339,15 @@ export function fallbackPurgeType(
             safe = false;
           }
         }
-        result = (
-          safe
-            ? purgeDeployedFiles(deployPath, tagObject.files)
-            : queryPurge(api, deployPath, tagObject.files, false)
+        result = purgeManifest(
+          api,
+          gameId,
+          modType,
+          deployPath,
+          stagingPath,
+          tagObject,
+          !safe || tagObject.instance !== instanceId,
+          safe,
         )
           .then(() =>
             saveActivation(
@@ -432,7 +480,7 @@ export function loadActivation(
             safe = false;
           }
         }
-        result = queryPurge(api, deployPath, tagObject.files, safe)
+        result = purgeManifest(api, gameId, modType, deployPath, stagingPath, tagObject, true, safe)
           .then(() =>
             saveActivation(
               gameId,

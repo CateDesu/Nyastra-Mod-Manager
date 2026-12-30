@@ -72,7 +72,7 @@ import { findExistingArchive } from "../download_management/util/findArchive";
 import { SITE_ID } from "../gamemode_management/constants";
 import { gameById, knownGames } from "../gamemode_management/selectors";
 import modName from "../mod_management/util/modName";
-import { clearOAuthCredentials } from "./actions/account";
+import { clearOAuthCredentials, setUserAPIKey } from "./actions/account";
 import { setUserInfo } from "./actions/persistent";
 import { setLoginId, setOauthPending } from "./actions/session";
 import { OAUTH_CLIENT_ID, OAUTH_REDIRECT_URL, OAUTH_URL, getOAuthRedirectUrl } from "./constants";
@@ -388,6 +388,7 @@ export function startDownload(
   log("debug", "start download", { fileName, referenceTag });
   try {
     url = new NXMUrl(nxmurl);
+    url.assertSupportedCollection();
   } catch (err) {
     return BluebirdPromise.reject(err);
   }
@@ -2196,6 +2197,14 @@ function keyValidationOwner(api: IExtensionApi) {
   }
   owner.sync();
   return owner;
+}
+
+export function submitPersonalKey(api: IExtensionApi, nexus: Nexus, key: string) {
+  if (api.getState().confidential.account?.["nexus"]?.APIKey === key) {
+    // An unchanged key does not trigger the account watcher.
+    return updateKey(api, nexus, key);
+  }
+  api.store.dispatch(setUserAPIKey(key));
 }
 
 export function updateKey(api: IExtensionApi, nexus: Nexus, key: string): BluebirdPromise<boolean> {

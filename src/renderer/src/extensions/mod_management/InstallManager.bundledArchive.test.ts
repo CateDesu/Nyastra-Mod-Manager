@@ -22,17 +22,19 @@ import { ProcessCanceled, UserCanceled } from "../../util/CustomErrors";
 import * as nativeFs from "../../util/fs";
 import { setDownloadModInfo } from "../download_management/actions/state";
 import type { IDependency } from "./types/IDependency";
+import "./index.js";
 for (const scenario of [
   "unrelated first",
   "selected first",
   "absolute row",
   "domain row",
   "replaced during install",
+  "replaced after extraction",
+  "mismatched cached hash",
 ] as const)
   test(`bundled archive cache selects storage owner with ${scenario}`, async ({
     makeInstallManager,
   }) => {
-    await import("./index.js");
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "nyastra-bundle-owner-"));
     const staging = path.join(root, "staging"),
       downloads = path.join(root, "downloads");
@@ -74,6 +76,7 @@ for (const scenario of [
       localPath:
         scenario === "absolute row" ? path.join(downloads, "skyrimse", "bundle.7z") : "bundle.7z",
       size: sizes.skyrimse,
+      fileMD5: scenario === "mismatched cached hash" ? "expected" : undefined,
     });
     const unrelated = makeDownload({
       id: "unrelated",
@@ -120,13 +123,27 @@ for (const scenario of [
         callback(...args);
     h.api.lookupModReference = () => Bluebird.resolve([]);
     h.api.lookupModMeta = () => Bluebird.resolve([]);
+    const replaceFile = scenario === "replaced after extraction";
+    const badHash = scenario === "mismatched cached hash";
+    const archive = path.join(downloads, "skyrimse", "bundle.7z");
+    const hash = vi.fn(() => Bluebird.resolve({ md5sum: "different", numBytes: sizes.skyrimse }));
+    if (badHash) h.api.genMd5Hash = hash;
+    const copy = vi.fn(async () => {
+      if (replaceFile) {
+        fs.renameSync(archive, archive + ".old");
+        fs.writeFileSync(archive, Buffer.alloc(sizes.skyrimse));
+      }
+      return {
+        instructions: [
+          { type: "copy" as const, source: "payload.txt", destination: "payload.txt" },
+        ],
+      };
+    });
     h.manager.addInstaller(
       "synthetic-copy",
       0,
       async () => ({ supported: true, requiredFiles: [] }),
-      async () => ({
-        instructions: [{ type: "copy", source: "payload.txt", destination: "payload.txt" }],
-      }),
+      copy,
     );
     const installed = vi.fn();
     h.api.events.on("did-install-mod", installed);
@@ -140,16 +157,24 @@ for (const scenario of [
     let operation: PromiseLike<unknown> | undefined;
     try {
       operation = h.manager.installDependencies(h.api, p, "skyrimse", sourceId, true, false);
-      if (scenario === "replaced during install") {
+      if (scenario === "replaced during install" || replaceFile || badHash) {
         await vi.waitFor(() =>
           expect(h.getState().session.collections.activeSession.mods[modRuleId(rule)].status).toBe(
             "failed",
           ),
         );
         expect(installed).not.toHaveBeenCalled();
-        expect(h.getState().persistent.downloads.files.selected.modInfo.syntheticReplacement).toBe(
-          true,
-        );
+        if (replaceFile) {
+          expect(copy).toHaveBeenCalledOnce();
+          expect(fs.readFileSync(archive)).toEqual(Buffer.alloc(sizes.skyrimse));
+        } else if (badHash) {
+          expect(hash).toHaveBeenCalledWith(archive);
+          expect(copy).not.toHaveBeenCalled();
+        } else {
+          expect(
+            h.getState().persistent.downloads.files.selected.modInfo.syntheticReplacement,
+          ).toBe(true);
+        }
         expect(h.manager["mDependencyRetryCount"].size).toBe(0);
         expect(fs.existsSync(path.join(staging, "bundle", "payload.txt"))).toBe(false);
         expect(h.getState().persistent.mods.skyrimse.bundle).toBeUndefined();
@@ -414,6 +439,7 @@ for (const timing of ["before admission", "during install"] as const) {
       const bytes = fs.readFileSync(f.target);
       expect(await f.run()).toBe("selected");
       const owner = f.h.manager["mBundledArchives"].get(f.dep);
+      const hash = vi.spyOn(f.h.api, "genMd5Hash");
       const output = path.join(f.root, "installed");
       f.h.manager["mGetInstallPath"] = () => output;
       f.h.api.lookupModMeta = () => Bluebird.resolve([]);
@@ -468,6 +494,7 @@ for (const timing of ["before admission", "during install"] as const) {
         release();
         const error = await observed;
         expect(error).toBeInstanceOf(ProcessCanceled);
+        expect(hash).not.toHaveBeenCalled();
         expect(f.h.getState().persistent.downloads.files.selected).toBe(replacement);
         expect(fs.readFileSync(f.target)).toEqual(bytes);
         expect(fs.existsSync(path.join(output, "bundle", "payload.txt"))).toBe(false);
@@ -488,4 +515,53 @@ test("a foreign bundled import result is never tagged", async ({ makeInstallMana
   f.h.api.events.on("import-downloads", (_paths, cb) => cb(["unrelated"]));
   await expect(f.run()).rejects.toBeInstanceOf(ProcessCanceled);
   expect(f.h.getState().persistent.downloads.files.unrelated.modInfo).toEqual({});
+});
+
+test("a queued dependency cannot extract a replacement file with unchanged metadata", async ({
+  makeInstallManager,
+}) => {
+  const f = makeCacheFixture(makeInstallManager);
+  const { manager, api } = f.h;
+  let release!: () => void;
+  manager["mRunningInstalls"].set(
+    "selected",
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
+  const extract = vi.spyOn(manager as any, "extractWithRetry");
+  const stat = nativeFs.statAsync;
+  let allowStat!: () => void;
+  const gate = new Bluebird<void>((resolve) => {
+    allowStat = resolve;
+  });
+  const initialStat = vi
+    .spyOn(nativeFs, "statAsync")
+    .mockImplementationOnce((file) => gate.then(() => stat(file)));
+  const work = manager["installModAsync"](
+    f.dep.reference,
+    api,
+    "selected",
+    {},
+    undefined,
+    "skyrimse",
+  );
+  try {
+    expect(initialStat).toHaveBeenCalledWith(f.target);
+    expect(manager.getActiveInstallations()).toEqual([]);
+    allowStat();
+    await vi.waitFor(() => expect(manager.getActiveInstallations()).toHaveLength(1));
+    fs.renameSync(f.target, f.target + ".old");
+    fs.writeFileSync(f.target, "swapped bundle bytes");
+    release();
+    await expect(work).rejects.toThrow("archive changed");
+    expect(extract).not.toHaveBeenCalled();
+    expect(manager.getActiveInstallations()).toEqual([]);
+  } finally {
+    allowStat();
+    initialStat.mockRestore();
+    release();
+    await Promise.allSettled([work]);
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
 });

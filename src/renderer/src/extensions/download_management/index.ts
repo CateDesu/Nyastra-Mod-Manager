@@ -69,6 +69,9 @@ import { transactionsReducer } from "./reducers/transactions";
 import type { DownloadState, IDownload } from "./types/IDownload";
 import {
   archiveOwners,
+  captureDownloadIdentity,
+  archiveStorageGame,
+  importedArchiveGame,
   downloadArchivePath,
   MANAGED_ARCHIVE_KEY,
   physicalArchivePath,
@@ -285,7 +288,8 @@ async function removeInvalidDownloads(api: IExtensionApi, gameId?: string) {
     return;
   }
   const gameDownloads = Object.keys(downloads).filter(
-    (dlId) => getDownloadGames(downloads[dlId])[0] === gameId,
+    (dlId) =>
+      getDownloadGames(downloads[dlId])[0] === gameId && !importedArchiveGame(downloads[dlId]),
   );
 
   const incomplete = gameDownloads.filter(
@@ -322,7 +326,7 @@ async function removeInvalidDownloads(api: IExtensionApi, gameId?: string) {
         repairActions.push(downloadProgress(dlId, stats.size, stats.size, undefined));
       } else {
         // file genuinely missing or empty - safe to clean up
-        await fs.removeAsync(filePath).catch(() => null);
+        if (stats?.isFile()) await fs.unlinkAsync(filePath).catch(() => null);
         toRemove.push(dlId);
       }
     }),
@@ -331,31 +335,6 @@ async function removeInvalidDownloads(api: IExtensionApi, gameId?: string) {
     ...repairActions,
     ...toRemove.map((dlId) => removeDownloadSilent(dlId)),
   ]);
-}
-
-function removeInvalidFileExts(api: IExtensionApi, gameId?: string) {
-  const state: IState = api.store.getState();
-  gameId = gameId || selectors.activeGameId(state);
-  if (!gameId) {
-    return PromiseBB.resolve();
-  }
-  const downloadPath = selectors.downloadPathForGame(state, gameId);
-  return fs
-    .readdirAsync(downloadPath)
-    .then((files: string[]) => {
-      return PromiseBB.all(
-        files.map((fileName) => {
-          if (!knownArchiveExt(fileName) && !isTempDownloadName(fileName)) {
-            return fs.removeAsync(path.join(downloadPath, fileName)).catch(() => null);
-          }
-        }),
-      );
-    })
-    .catch((err) =>
-      ["ENOENT", "EACCES", "EPERM"].includes(err.code)
-        ? null
-        : log("warn", "failed to remove invalid download files", err),
-    );
 }
 
 function updateDownloadPath(api: IExtensionApi, gameId?: string) {
@@ -390,7 +369,6 @@ function updateDownloadPathNow(api: IExtensionApi, gameId: string | undefined, g
   // there is also nothing to watch and no refresh to announce
   let folderAvailable = true;
   return (removeInvalidDownloads(api, gameId) as any)
-    .then(() => removeInvalidFileExts(api, gameId))
     .then(() =>
       getNormalizeFunc(currentDownloadPath, {
         separators: false,
@@ -425,7 +403,8 @@ function updateDownloadPathNow(api: IExtensionApi, gameId: string | undefined, g
           (dlId) =>
             getDownloadGames(downloads[dlId])[0] === gameId &&
             downloads[dlId].localPath !== undefined &&
-            !isTempDownloadName(downloads[dlId].localPath),
+            !isTempDownloadName(downloads[dlId].localPath) &&
+            (!importedArchiveGame(downloads[dlId]) || knownArchiveExt(downloads[dlId].localPath)),
         )
         .map((dlId) => normalize(downloads[dlId].localPath || ""));
 
@@ -597,6 +576,7 @@ function postImport(
   fileSize: number,
   silent: boolean,
   gameMode: string,
+  profileId: string | undefined,
   dlId = shortid(),
   retainOnError = false,
 ): PromiseBB<string> {
@@ -614,10 +594,12 @@ function postImport(
       return toPromise((cb) => api.events.emit("did-import-downloads", [dlId], cb));
     })
     .then(() => {
-      if (store.getState().persistent.downloads.files[dlId] === undefined) {
+      const registered = store.getState().persistent.downloads.files[dlId];
+      if (registered === undefined) {
         throw new ProcessCanceled("Imported archive was removed during registration");
       }
       if (!silent) {
+        const matchesImport = captureDownloadIdentity(registered);
         api.sendNotification({
           id: `ready-to-install-${dlId}`,
           type: "success",
@@ -628,7 +610,11 @@ function postImport(
             {
               title: "Install All",
               action: (dismiss) => {
-                api.events.emit("start-install-download", dlId, undefined, (err, mId) => {
+                if (!matchesImport(api.getState().persistent.downloads.files[dlId])) {
+                  dismiss();
+                  return;
+                }
+                api.events.emit("start-install-download", dlId, { profileId }, (err, mId) => {
                   if (err) {
                     processInstallError(api, err, dlId, fileName);
                   }
@@ -654,6 +640,7 @@ async function commitLocalImport(
   destination: string,
   silent: boolean,
   gameId: string,
+  profileId: string | undefined,
   create: (staged: string) => PromiseLike<unknown>,
 ): Promise<string> {
   destination = await resolveWinePath(destination);
@@ -696,7 +683,18 @@ async function commitLocalImport(
         download: { game: [gameId], localPath: path.basename(destination) } as IDownload,
       });
       // Metadata listeners may move or remove this row. Release the mutation lock first.
-      return { registration: postImport(api, destination, size, silent, gameId, importedId, true) };
+      return {
+        registration: postImport(
+          api,
+          destination,
+          size,
+          silent,
+          gameId,
+          profileId,
+          importedId,
+          true,
+        ),
+      };
     });
     if ((await registration) === undefined)
       throw new ProcessCanceled("Failed to register imported archive");
@@ -806,6 +804,7 @@ function move(
   destination: string,
   silent: boolean,
   gameId: string,
+  profileId: string | undefined,
 ): PromiseBB<string> {
   const notiId = silent
     ? undefined
@@ -833,7 +832,7 @@ function move(
         .then(() => (stats !== undefined ? queryReplace(api, destination) : null));
     })
     .then(() =>
-      commitLocalImport(api, resolvedDestination, silent, gameId, (staged) =>
+      commitLocalImport(api, resolvedDestination, silent, gameId, profileId, (staged) =>
         fs.copyAsync(source, staged, { dereference: true }),
       ),
     )
@@ -844,7 +843,7 @@ function move(
           getDownloadGames(files[id])[0] === gameId &&
           files[id].localPath === path.basename(resolvedDestination),
       );
-      return existing ?? postImport(api, resolvedDestination, fileSize, silent, gameId);
+      return existing ?? postImport(api, resolvedDestination, fileSize, silent, gameId, profileId);
     })
     .catch((err) => {
       api.showErrorNotification("Import Failed", err, { allowReport: false });
@@ -865,6 +864,7 @@ function importDirectory(
   destination: string,
   silent: boolean,
   gameId: string,
+  profileId: string | undefined,
 ) {
   const zipper = new Zip();
 
@@ -888,7 +888,7 @@ function importDirectory(
     .then(() => resolveWinePath(source))
     .then((resolved) => fs.readdirAsync(resolved).then((files) => ({ resolved, files })))
     .then(({ resolved, files }) =>
-      commitLocalImport(api, destination, silent, gameId, (staged) =>
+      commitLocalImport(api, destination, silent, gameId, profileId, (staged) =>
         zipper.add(
           staged,
           files.map((name) => path.join(resolved, name)),
@@ -917,6 +917,11 @@ function genImportDownloadsHandler(api: IExtensionApi) {
   ) => {
     const state = api.getState();
     const gameMode = targetGameId ?? selectors.activeGameId(state);
+    const active = selectors.activeProfile(state);
+    const profileId =
+      active?.gameId === gameMode
+        ? active?.id
+        : selectors.lastActiveProfileForGame(state, gameMode);
 
     if (gameMode === undefined) {
       log("warn", "can't import download(s) when no game is active", downloadPaths);
@@ -936,11 +941,11 @@ function genImportDownloadsHandler(api: IExtensionApi) {
           if (stats.isDirectory()) {
             destination += ".7z";
             return queueLocalImport(destination, () =>
-              importDirectory(api, dlPath, destination, silent ?? false, gameMode),
+              importDirectory(api, dlPath, destination, silent ?? false, gameMode, profileId),
             );
           } else {
             return queueLocalImport(destination, () =>
-              move(api, dlPath, destination, silent ?? false, gameMode),
+              move(api, dlPath, destination, silent ?? false, gameMode, profileId),
             );
           }
         })
@@ -1097,17 +1102,12 @@ function toggleShutdown(api: IExtensionApi) {
   }
 }
 
-function checkForUnfinalized(
-  api: IExtensionApi,
-  downloads: { [id: string]: IDownload },
-  gameMode: string,
-) {
-  const unfinalized = Object.keys(downloads).filter(
-    (id) =>
-      (downloads[id].state === "finalizing" ||
-        (downloads[id].state === "finished" && downloads[id].fileMD5 === undefined)) &&
-      downloads[id].localPath !== undefined,
-  );
+function checkForUnfinalized(api: IExtensionApi, downloads: { [id: string]: IDownload }) {
+  const needsRepair = (download: IDownload | undefined) =>
+    download?.localPath !== undefined &&
+    (download.state === "finalizing" ||
+      (download.state === "finished" && download.fileMD5 === undefined));
+  const unfinalized = Object.keys(downloads).filter((id) => needsRepair(downloads[id]));
 
   if (unfinalized.length > 0) {
     api.sendNotification({
@@ -1138,17 +1138,19 @@ function checkForUnfinalized(
             PromiseBB.map(
               unfinalized,
               (id) => {
-                const gameId = Array.isArray(downloads[id].game)
-                  ? convertGameIdReverse(knownGames(api.getState()), downloads[id].game[0])
-                  : gameMode;
-                const downloadPath = selectors.downloadPathForGame(api.getState(), gameId);
-                const filePath = path.join(downloadPath, downloads[id].localPath);
-                progress(downloads[id].localPath);
-                if (downloads[id].state === "finalizing") {
+                const state = api.getState();
+                const download = state.persistent.downloads.files[id];
+                if (!needsRepair(download)) {
+                  ++completed;
+                  return;
+                }
+                const filePath = downloadArchivePath(state, download);
+                progress(download.localPath);
+                if (download.state === "finalizing") {
                   return finalizeDownload(api, id, filePath)
                     .catch((err) => {
                       log("warn", "failed to properly finalize download", {
-                        fileName: downloads[id].localPath,
+                        fileName: download.localPath,
                         error: err.message,
                       });
                     })
@@ -1164,7 +1166,7 @@ function checkForUnfinalized(
                         api.store.dispatch(removeDownload(id));
                       } else {
                         log("error", "failed to calculate hash for download", {
-                          file: downloads[id].localPath,
+                          file: download.localPath,
                           error: getErrorMessageOrDefault(err),
                         });
                       }
@@ -1184,10 +1186,9 @@ function checkForUnfinalized(
 }
 
 function removeDownloadsWithoutFile(store: Redux.Store, downloads: { [id: string]: IDownload }) {
-  // remove downloads that have no localPath set because they just cause trouble. They shouldn't
-  // exist at all
+  // An imported checkpoint can predate the first reported filename.
   Object.keys(downloads)
-    .filter((dlId) => !truthy(downloads[dlId].localPath))
+    .filter((dlId) => !truthy(downloads[dlId].localPath) && !importedArchiveGame(downloads[dlId]))
     .forEach((dlId) => {
       store.dispatch(removeDownloadSilent(dlId));
     });
@@ -1438,10 +1439,7 @@ function init(context: IExtensionContext): boolean {
         setErrorContext("active_downloads", String(Object.keys(activeDls).length));
 
         PromiseBB.map(filtered, (dlId) => {
-          const rawGameId = getDownloadGames(cur[dlId])[0];
-          const gameId = rawGameId
-            ? convertGameIdReverse(knownGames(state), rawGameId) || rawGameId
-            : rawGameId;
+          const gameId = archiveStorageGame(state, cur[dlId]);
           const downloadPath = selectors.downloadPathForGame(state, gameId);
           if (cur[dlId].localPath === undefined) {
             // No point looking up metadata if we don't know the file's name.
@@ -1568,9 +1566,8 @@ function init(context: IExtensionContext): boolean {
 
     const state = context.api.getState();
     const downloads = state.persistent.downloads?.files ?? {};
-    const gameMode = selectors.activeGameId(state);
 
-    checkForUnfinalized(context.api, downloads, gameMode);
+    checkForUnfinalized(context.api, downloads);
     removeDownloadsWithoutFile(store, downloads);
 
     processCommandline(context.api);

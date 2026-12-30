@@ -16,6 +16,7 @@ const child = spawn(
     env: {
       ...process.env,
       NODE_OPTIONS: undefined,
+      ELECTRON_RUN_AS_NODE: undefined,
       LD_PRELOAD: undefined,
       LD_LIBRARY_PATH: undefined,
       XDG_CURRENT_DESKTOP: "X-Generic",

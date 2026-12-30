@@ -30,6 +30,7 @@ import {
 } from "./import-linux-profile.mjs";
 
 const desktopId = "io.github.CateDesu.NyastraModManager.desktop";
+const profileDesktopId = "io.github.CateDesu.NyastraModManager.profile.desktop";
 const mimeType = "x-scheme-handler/nxm";
 
 function entryExists(filename) {
@@ -54,6 +55,37 @@ function sameDirectory(filename, expected) {
   return (
     info.isDirectory() && String(info.dev) === expected.dev && String(info.ino) === expected.ino
   );
+}
+
+const storageMarkers = new Set([
+  "state.v2",
+  "nyastra-import.json",
+  "__vortex_downloads_folder",
+  "__vortex_staging_folder",
+  ".__folder_managed_by_vortex",
+]);
+
+function childPath(parent, name) {
+  const base = path.resolve(parent);
+  const filename = path.resolve(base, name);
+  if (!filename.startsWith(path.join(base, path.sep)))
+    throw new Error("Path outside installation directory");
+  return filename;
+}
+
+function checkRuntimeStorage(directory, root = realpathSync(directory)) {
+  const current = realpathSync(directory) + path.sep;
+  if (!current.startsWith(root + path.sep)) throw new Error("Directory outside program runtime");
+  directoryIdentity(directory);
+  for (const entry of readdirSync(current, { withFileTypes: true })) {
+    const filename = childPath(current, entry.name);
+    if (storageMarkers.has(entry.name)) {
+      throw new Error(
+        `User storage found at ${filename}. Move it outside the program runtime before updating.`,
+      );
+    }
+    if (entry.isDirectory()) checkRuntimeStorage(filename, root);
+  }
 }
 
 function validateInstalledApp(installedApp) {
@@ -124,6 +156,7 @@ function interruptedInstalls(installRoot, installedApp) {
     ) {
       throw new Error(`Installation recovery needs manual review: ${staging}`);
     }
+    checkRuntimeStorage(staging);
     transactions.push({ staging, record });
   }
   if (!entryExists(installedApp)) {
@@ -151,6 +184,7 @@ function cleanupInstall({ staging, record }) {
       throw new Error(`Refusing to remove a replaced installation directory: ${filename}`);
     }
   }
+  checkRuntimeStorage(staging);
   rmSync(staging, { recursive: true, force: true });
 }
 
@@ -190,6 +224,43 @@ function recover(operation) {
   } catch (recoveryError) {
     console.error(`Installation recovery failed: ${recoveryError.message}`);
   }
+}
+
+function readProfileHandler(applications, handler) {
+  if (handler !== profileDesktopId) return false;
+  const entry = childPath(applications, profileDesktopId);
+  const filename = childPath(applications, profileDesktopId + ".sh");
+  const desktopInfo = lstatSync(entry, { throwIfNoEntry: false });
+  const wrapperInfo = lstatSync(filename, { throwIfNoEntry: false });
+  if (!desktopInfo?.isFile() || !wrapperInfo?.isFile() || !(wrapperInfo.mode & 0o111)) return false;
+  const desktop = readRegularFile(entry);
+  const original = readRegularFile(filename);
+  if (
+    !desktop?.includes("MimeType=x-scheme-handler/nxm;") ||
+    !/^Exec=\/bin\/sh .+\.profile\.desktop\.sh"? %u$/m.test(desktop) ||
+    !original?.includes(" --user-data ")
+  )
+    return false;
+  return { filename, original, mode: wrapperInfo.mode & 0o777 };
+}
+
+function legacyProfileUpgrade({ filename, original, mode }) {
+  const header = `#!/bin/sh
+unset LD_LIBRARY_PATH LD_PRELOAD APPIMAGE APPDIR
+case "\${1-}" in
+  [nN][xX][mM]:*) set -- --download "$@" ;;
+esac
+`;
+  if (!original?.startsWith(header)) return undefined;
+  const launch = original.slice(header.length);
+  if (!/^exec "(?:[^"\\\n]|\\.)+" --user-data "(?:[^"\\\n]|\\.)+" "\$@"\n?$/.test(launch))
+    return undefined;
+  return {
+    filename,
+    original,
+    content: original.replace("APPDIR\n", "APPDIR ELECTRON_RUN_AS_NODE NODE_OPTIONS\n"),
+    mode,
+  };
 }
 
 function mimeSnapshots(configHome, applications) {
@@ -257,6 +328,14 @@ function restoreUnsetMime(snapshots) {
   }
 }
 
+function installationRoot(value) {
+  const root = path.normalize(value);
+  if (!root.startsWith("/") || root === "/" || value.split("/").includes("..")) {
+    throw new Error("Installation paths must be absolute directories without parent references");
+  }
+  return root;
+}
+
 async function install() {
   if (process.platform !== "linux") throw new Error("This installer requires Linux");
   const args = process.argv.slice(2);
@@ -294,13 +373,10 @@ async function install() {
     }
   }
 
-  const home = homedir();
-  const dataHome = process.env.XDG_DATA_HOME || path.join(home, ".local/share");
-  const stateHome = process.env.XDG_STATE_HOME || path.join(home, ".local/state");
-  const configHome = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
-  if (![dataHome, stateHome, configHome].every(path.isAbsolute)) {
-    throw new Error("XDG data, state and configuration paths must be absolute");
-  }
+  const home = installationRoot(homedir());
+  const dataHome = installationRoot(process.env.XDG_DATA_HOME || path.join(home, ".local/share"));
+  const stateHome = installationRoot(process.env.XDG_STATE_HOME || path.join(home, ".local/state"));
+  const configHome = installationRoot(process.env.XDG_CONFIG_HOME || path.join(home, ".config"));
   const installRoot = path.join(dataHome, "nyastra-mod-manager");
   const installedApp = path.join(installRoot, "app");
   const executable = path.join(installedApp, path.basename(sourceExecutable || "vortex"));
@@ -358,22 +434,40 @@ async function install() {
     if (importProfile) checkFluffyRecovery(configHome);
     if (entryExists(installedApp)) validateInstalledApp(installedApp);
     const previousHandler = command("xdg-mime", ["query", "default", mimeType]);
+    const keepProfile =
+      entryExists(installedApp) && readProfileHandler(applications, previousHandler);
     const previousMime = previousHandler ? undefined : mimeSnapshots(configHome, applications);
-    const source = realpathSync(appDirectory);
+    const source = installationRoot(realpathSync(appDirectory));
     const destination = path.join(realpathSync(installRoot), "app");
     const selfInstall = source === destination;
     if (!selfInstall && destination.startsWith(`${source}${path.sep}`)) {
       throw new Error("The source program cannot contain the installation directory");
     }
-    const backup = path.join(
-      stateHome,
-      "nyastra-mod-manager/install-backups",
-      `${new Date().toISOString().replaceAll(":", "-")}-${process.pid}`,
+    if (!selfInstall) checkRuntimeStorage(source);
+    const directories = ["nyastra-mod-manager", "install-backups"];
+    let ancestor = stateHome;
+    while (!entryExists(ancestor)) {
+      directories.unshift(path.basename(ancestor));
+      ancestor = path.dirname(ancestor);
+    }
+    let backups = realpathSync(ancestor);
+    if (backups === path.sep && ancestor !== path.sep)
+      throw new Error("The state directory cannot resolve to the filesystem root");
+    for (const name of directories) {
+      const next = childPath(backups, name);
+      if (!entryExists(next)) mkdirSync(next, { mode: 0o700 });
+      directoryIdentity(next);
+      backups = next;
+    }
+    const backup = mkdtempSync(
+      path.join(backups, new Date().toISOString().replaceAll(":", "-") + "-"),
     );
-    mkdirSync(backup, { recursive: true, mode: 0o700 });
     writeFileSync(path.join(backup, "nxm-handler.txt"), `${previousHandler}\n`, { mode: 0o600 });
+    const profileUpgrade = keepProfile ? legacyProfileUpgrade(keepProfile) : undefined;
     const previousFiles = [];
-    for (const filename of [wrapper, desktop]) {
+    const launchers = [wrapper, desktop];
+    if (profileUpgrade) launchers.push(profileUpgrade.filename);
+    for (const filename of launchers) {
       let saved;
       try {
         const info = lstatSync(filename);
@@ -418,7 +512,10 @@ async function install() {
         if (entryExists(installedApp))
           transaction.record.previous = directoryIdentity(installedApp);
         writeAtomic(marker, JSON.stringify(transaction.record), 0o600);
-        if (existsSync(installedApp)) {
+        if (transaction.record.previous) {
+          if (!sameDirectory(installedApp, transaction.record.previous))
+            throw new Error("Installed runtime changed before backup");
+          checkRuntimeStorage(installedApp);
           renameSync(installedApp, previousApp);
           movedPrevious = true;
         }
@@ -432,7 +529,7 @@ async function install() {
       const launcherIdentity = writeAtomic(
         wrapper,
         `#!/bin/sh
-unset LD_PRELOAD LD_LIBRARY_PATH APPIMAGE APPDIR
+unset LD_PRELOAD LD_LIBRARY_PATH APPIMAGE APPDIR ELECTRON_RUN_AS_NODE NODE_OPTIONS
 case "\${1-}" in
   [nN][xX][mM]:*) set -- --download "$@" ;;
 esac
@@ -457,6 +554,12 @@ StartupNotify=true
         0o644,
       );
       changedFiles.set(desktop, desktopIdentity);
+      if (profileUpgrade) {
+        const { filename, original, content, mode } = profileUpgrade;
+        if (readRegularFile(filename) !== original)
+          throw new Error("Profile launcher changed during installation");
+        changedFiles.set(filename, writeAtomic(filename, content, mode));
+      }
       command("update-desktop-database", [applications], true);
       if (/(^|:)KDE(:|$)/i.test(process.env.XDG_CURRENT_DESKTOP || "")) {
         const cache = spawnSync("kbuildsycoca6", ["--noincremental"], {
@@ -467,8 +570,10 @@ StartupNotify=true
         else if (cache.error || cache.status !== 0)
           console.warn("The KDE application cache could not be refreshed");
       }
-      registrationAttempted = true;
-      command("xdg-mime", ["default", desktopId, mimeType]);
+      if (!keepProfile) {
+        registrationAttempted = true;
+        command("xdg-mime", ["default", desktopId, mimeType]);
+      }
       const extensionInstaller = path.join(installedApp, "linux-extensions/apply.mjs");
       if (existsSync(extensionInstaller)) {
         const { applyExtensions } = await import(pathToFileURL(extensionInstaller).href);
@@ -497,6 +602,7 @@ StartupNotify=true
           if (!entryExists(installedApp)) return;
           if (!sameDirectory(installedApp, transaction.record.candidate))
             throw new Error(`Runtime rollback preserved a replacement at ${installedApp}`);
+          checkRuntimeStorage(installedApp);
           rmSync(installedApp, { recursive: true, force: true });
         });
       if (movedPrevious)

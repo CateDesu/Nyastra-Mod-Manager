@@ -69,18 +69,16 @@ class Settings extends ComponentEx<IProps, {}> {
     return (
       <form>
         <FormGroup>
-          <Toggle
-            checked={associated}
-            onToggle={this.associate}
-            disabled={process.platform === "linux"}
-          >
+          <Toggle checked={associated} onToggle={this.associate}>
             {t("Handle Mod Manager Download buttons on")}{" "}
             <a onClick={this.openNexus}>{SERVICE_NAME}</a> (nxm:// links)
           </Toggle>
           {process.platform === "linux" ? (
             <HelpBlock>
               <Alert bsStyle="info">
-                {t("NXM download links are registered by the Linux installer.")}
+                {t(
+                  "Turning this off stops automatic registration at startup. Choose another NXM handler in your desktop settings to redirect links.",
+                )}
               </Alert>
             </HelpBlock>
           ) : null}
@@ -170,9 +168,11 @@ class Settings extends ComponentEx<IProps, {}> {
     const { onAssociate, onShowInfo } = this.props;
     if (!enabled) {
       onShowInfo(
-        "Nexus Mods Links are now unhandled.\n" +
-          "To have another application handle those links you have to go to that\n" +
-          "application and enable handling of NXM links there.",
+        process.platform === "linux"
+          ? "Automatic NXM registration is off. Your current desktop handler stays active until you choose another one."
+          : "Nexus Mods Links are now unhandled.\n" +
+              "To have another application handle those links you have to go to that\n" +
+              "application and enable handling of NXM links there.",
       );
     }
     onAssociate(enabled);
@@ -181,7 +181,7 @@ class Settings extends ComponentEx<IProps, {}> {
 
 function mapStateToProps(state: any): IConnectedProps {
   return {
-    associated: state.settings.nexus.associateNXM,
+    associated: state.settings.nexus.associateNXM ?? true,
   };
 }
 

@@ -157,6 +157,7 @@ describe("submitCollectionV3", () => {
       await submitCollectionV3(makeApi(), makeManifest(), "/tmp/collection_1.7z", undefined);
 
       const [, , , options] = vi.mocked(uploadFile).mock.calls[0]!;
+      expect(Object.keys(options!.headers!).sort()).toEqual(["contentDisposition", "contentType"]);
       expect(options).toMatchObject({
         headers: {
           contentType: "application/octet-stream",
@@ -171,6 +172,7 @@ describe("submitCollectionV3", () => {
       await submitCollectionV3(makeApi(), makeManifest(), "/tmp/collection_2.7z", undefined);
 
       const [, , , options] = vi.mocked(uploadS3Multipart).mock.calls[0]!;
+      expect(Object.keys(options!.headers!).sort()).toEqual(["contentDisposition", "contentType"]);
       expect(options).toMatchObject({
         headers: { contentDisposition: 'attachment; filename="collection_2.7z"' },
       });

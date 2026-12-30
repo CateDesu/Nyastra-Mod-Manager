@@ -62,6 +62,7 @@ export function genSubDirFunc(game: IGame, modType: IModType): (mod: IMod) => st
 }
 
 async function filterManifest(
+  gameId: string,
   activator: IDeploymentMethod,
   deployPath: string,
   stagingPath: string,
@@ -70,7 +71,7 @@ async function filterManifest(
   const results = await Promise.all(
     deployment.map(async (item) => ({
       item,
-      keep: await activator.isDeployed(stagingPath, deployPath, item),
+      keep: await activator.isDeployed(stagingPath, deployPath, item, gameId),
     })),
   );
   return results.filter((r) => r.keep).map((r) => r.item);
@@ -199,13 +200,6 @@ async function purgeModsImpl(
     activator = getCurrentActivator(state, gameId, false);
   }
 
-  if (activator === undefined || stagingPath === undefined) {
-    // throwing this exception on stagingPath === undefined isn't exactly
-    // accurate but the effect is the same: User has to activate the game
-    // and review settings before deployment is possible
-    throw new NoDeployment();
-  }
-
   if (Object.keys(getSafe(state, ["session", "base", "toolsRunning"], {})).length > 0) {
     api.sendNotification({
       type: "info",
@@ -215,6 +209,13 @@ async function purgeModsImpl(
     });
     if (failOnError) throw new ProcessCanceled("Can't purge while the game or a tool is running");
     return;
+  }
+
+  if (activator === undefined || stagingPath === undefined) {
+    // throwing this exception on stagingPath === undefined isn't exactly
+    // accurate but the effect is the same: User has to activate the game
+    // and review settings before deployment is possible
+    throw new NoDeployment();
   }
 
   const notificationId: string = shortid();
@@ -238,11 +239,14 @@ async function purgeModsImpl(
 
   try {
     await withActivationLock(async () => {
+      if (failOnError && Object.keys(api.getState().session.base?.toolsRunning ?? {}).length > 0) {
+        throw new ProcessCanceled("Can't purge while the game or a tool is running");
+      }
       log("debug", "purging mods", { activatorId: activator.id, stagingPath });
       onProgress(0, "Preparing purge");
 
       let lastDeployment: { [typeId: string]: IDeployedFile[] };
-      let purgeSucceeded = true;
+      let purgeSucceeded = false;
       api.store.dispatch(startActivity("mods", "purging"));
 
       // TODO: we really should be using the deployment specified in the manifest,
@@ -252,9 +256,7 @@ async function purgeModsImpl(
         await activator.prePurge(stagingPath);
 
         const deployments = await loadAllManifests(api, activator, gameId, modPaths, stagingPath);
-        lastDeployment = deployments;
-
-        await api.emitAndAwait("will-purge", profile.id, lastDeployment);
+        await api.emitAndAwait("will-purge", profile.id, deployments);
         onProgress(10, "Removing links");
 
         await dealWithExternalChanges(
@@ -263,8 +265,10 @@ async function purgeModsImpl(
           profile.id,
           stagingPath,
           modPaths,
-          lastDeployment,
+          deployments,
         );
+        // Only a started purge can need partial link recovery.
+        lastDeployment = deployments;
         onProgress(25, "Removing links");
 
         for (const [idx, typeId] of modTypes.entries()) {
@@ -290,29 +294,32 @@ async function purgeModsImpl(
             ),
           ),
         );
+        purgeSucceeded = true;
       } catch (err: unknown) {
         if (lastDeployment !== undefined) {
           await Promise.all(
             modTypes.map((typeId) =>
-              filterManifest(activator, modPaths[typeId], stagingPath, lastDeployment[typeId]).then(
-                (files) =>
-                  saveActivation(
-                    gameId,
-                    typeId,
-                    state.app.instanceId,
-                    modPaths[typeId],
-                    stagingPath,
-                    files,
-                    activator.id,
-                  ),
+              filterManifest(
+                gameId,
+                activator,
+                modPaths[typeId],
+                stagingPath,
+                lastDeployment[typeId],
+              ).then((files) =>
+                saveActivation(
+                  gameId,
+                  typeId,
+                  state.app.instanceId,
+                  modPaths[typeId],
+                  stagingPath,
+                  files,
+                  activator.id,
+                ),
               ),
             ),
           );
         }
-        if (!(err instanceof ProcessCanceled) || failOnError) {
-          purgeSucceeded = false;
-          throw err;
-        }
+        throw err;
       } finally {
         onProgress(85, "Post purge events");
         await activator.postPurge();

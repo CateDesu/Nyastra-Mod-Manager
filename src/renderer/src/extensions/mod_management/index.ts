@@ -63,6 +63,7 @@ import {
   type IEnableOptions,
   setModEnabled,
   forgetMod,
+  setEnabledModsBeforeDisable,
 } from "../profile_management/actions/profiles";
 import {
   enabledModCountForProfile,
@@ -133,6 +134,7 @@ import { dealWithExternalChanges } from "./util/externalChanges";
 import { attributeExtractor, upgradeExtractor } from "./util/extractors";
 import { registerAttributeExtractor } from "./util/filterModInfo";
 import { findModByRef } from "./util/findModByRef";
+import { sharedStagingFolder } from "./util/InstallStaging";
 import ModHistory from "./util/ModHistory";
 import renderModName from "./util/modName";
 import { getModSources, registerModSource } from "./util/modSource";
@@ -640,13 +642,37 @@ function deployableModTypes(modPaths: { [typeId: string]: string }) {
   return Object.keys(modPaths).filter((typeId) => truthy(modPaths[typeId]));
 }
 
+type PhaseRequest = ReturnType<InstallManager["takePhaseRequest"]>;
+
+async function withDeploymentLock(
+  manager: InstallManager,
+  phase: PhaseRequest,
+  run: () => Promise<void>,
+) {
+  for (;;) {
+    if (manager.getActiveInstallationCount(phase) > 0) await manager.waitForIdle(phase);
+    let retry = false;
+    await withActivationLock(async () => {
+      if (phase && !phase.ready())
+        throw new ProcessCanceled("Collection phase changed before deployment");
+      if (manager.getActiveInstallationCount(phase) > 0) {
+        retry = true;
+        return;
+      }
+      await run();
+    });
+    if (!retry) return;
+  }
+}
+
 function genUpdateModDeployment(installManager: InstallManager) {
   return (
     api: IExtensionApi,
     manual: boolean,
     profileId?: string,
     progressCB?: (text: string, percent: number) => void,
-    deployOptions?: IDeployOptions,
+    deployOptions?: IDeployOptions & { requireActiveProfile?: boolean },
+    phase?: PhaseRequest,
   ): Promise<void> => {
     const t = api.translate;
 
@@ -787,25 +813,46 @@ function genUpdateModDeployment(installManager: InstallManager) {
           }
 
           try {
-            await withActivationLock(async () => {
+            await withDeploymentLock(installManager, phase, async () => {
+              const checkTarget = () => {
+                const current = api.getState();
+                if (
+                  deployOptions?.requireActiveProfile &&
+                  (activeProfile(current)?.id !== profileId ||
+                    activeProfile(current)?.pendingRemove ||
+                    (current.settings.profiles.nextProfileId &&
+                      current.settings.profiles.nextProfileId !== profileId))
+                ) {
+                  throw new ProcessCanceled("The active deployment profile changed");
+                }
+                if (Object.keys(current.session.base?.toolsRunning ?? {}).length) {
+                  throw new ProcessCanceled("Can't deploy while the game or a tool is running");
+                }
+                if (
+                  !stagingPath ||
+                  stagingPath !== installPathForGame(current, gameId) ||
+                  current.settings.gameMode.discovered?.[gameId]?.path !== gameDiscovery.path ||
+                  current.settings.mods.activator?.[gameId] !==
+                    state.settings.mods.activator?.[gameId] ||
+                  getCurrentActivator(current, gameId, true) !== activator
+                ) {
+                  throw new ProcessCanceled("Deployment settings changed while waiting");
+                }
+                if (phase && !phase.ready())
+                  throw new ProcessCanceled("Collection phase changed before deployment");
+              };
+              checkTarget();
               log("debug", "deploying mods", {
                 game: gameId,
                 profile: profile?.id,
                 method: activator.name,
               });
 
-              // Wait for active mod installations to complete before deploying
-              // so we don't deploy half-installed mods.
-              if (installManager.getActiveInstallationCount() > 0) {
-                log("debug", "waiting for active installations before deploying");
-                await installManager.waitForIdle();
-              }
-
               // Consume the set of installation paths whose mods finished
               // installing or were removed since the last deployment. Their
               // external changes (refchange / srcdeleted) are expected and
               // will be auto-resolved per-mod.
-              const recentChanges = installManager.consumeRecentChanges();
+              const recentChanges = installManager.consumeRecentChanges(gameId);
 
               let mergeResult: { [modType: string]: IMergeResultByType };
               const lastDeployment: { [typeId: string]: IDeployedFile[] } = {};
@@ -881,6 +928,7 @@ function genUpdateModDeployment(installManager: InstallManager) {
                 (typeId) => !truthy(modPaths[typeId]),
               );
               await validateDeploymentTarget(api, undiscovered);
+              checkTarget();
               await deployAllModTypes(
                 api,
                 activator,
@@ -1231,18 +1279,22 @@ function cleanupIncompleteInstalls(api: IExtensionApi) {
 export function registerDeployments(
   api: IExtensionApi,
   deploy: ReturnType<typeof genUpdateModDeployment>,
+  manager?: InstallManager,
 ) {
   // Debounce toggles only. Each explicit request owns its options and callback.
-  let tail = Promise.resolve();
+  // A phase must be able to pass ordinary requests waiting for idle.
+  const tails = { standard: Promise.resolve(), phase: Promise.resolve() };
   const enqueue = (
     manual: boolean,
     profileId: string,
     progress?: (text: string, percent: number) => void,
     options?: IDeployOptions,
     fromToggle = false,
+    phase?: PhaseRequest,
   ) => {
     const profile = profileById(api.getState(), profileId);
-    const task = tail.then(() => {
+    const queue = phase ? "phase" : "standard";
+    const task = tails[queue].then(() => {
       const state = api.getState();
       if (
         fromToggle &&
@@ -1256,9 +1308,11 @@ export function registerDeployments(
           throw new ProcessCanceled("The deployment profile is no longer available");
         return;
       }
-      return deploy(api, manual, profileId, progress, options);
+      return phase
+        ? deploy(api, manual, profileId, progress, options, phase)
+        : deploy(api, manual, profileId, progress, options);
     });
-    tail = task.catch(() => undefined);
+    tails[queue] = task.catch(() => undefined);
     return task;
   };
   const deploymentTimer = new Debouncer(enqueue, 2000);
@@ -1272,14 +1326,17 @@ export function registerDeployments(
     ) => {
       if ((callback as any)?.called) return;
       const target = profileId ?? activeProfile(api.getState())?.id;
-      void enqueue(options?.manual === true, target, progress, options).then(
+      const phase = manager?.takePhaseRequest(callback, target);
+      void enqueue(options?.manual === true, target, progress, options, false, phase).then(
         () => callback?.(null),
         (err) => callback?.(unknownToError(err)),
       );
     },
   );
   api.events.on("await-activation", (callback: (err: Error) => void) => {
-    deploymentTimer.wait((err) => void tail.then(() => callback(err)));
+    deploymentTimer.wait(
+      (err) => void Promise.all([tails.standard, tails.phase]).then(() => callback(err)),
+    );
   });
   api.events.on("mods-enabled", onModsEnabled(api, deploymentTimer));
 }
@@ -1551,7 +1608,7 @@ function once(api: IExtensionApi) {
   }
 
   const updateModDeployment = genUpdateModDeployment(installManager);
-  registerDeployments(api, updateModDeployment);
+  registerDeployments(api, updateModDeployment, installManager);
 
   const removeModToastDebouncer = new Debouncer(
     () => {
@@ -1620,8 +1677,19 @@ function once(api: IExtensionApi) {
       callback: (err: Error) => void,
       options?: { failOnError?: boolean },
     ) => {
-      return purgeMods(api, undefined, undefined, options?.failOnError)
-        .catch((err) => (allowFallback ? fallbackPurge(api) : Promise.reject(err)))
+      const gameId = activeGameId(api.getState());
+      return purgeMods(api, undefined, undefined, allowFallback || options?.failOnError)
+        .catch((err) => {
+          if (
+            !allowFallback ||
+            !(err instanceof NoDeployment) ||
+            !gameId ||
+            !installPathForGame(api.getState(), gameId)
+          ) {
+            throw err;
+          }
+          return fallbackPurge(api, gameId);
+        })
         .then(() => callback(null))
         .catch((err) => callback(unknownToError(err)));
     },
@@ -1787,7 +1855,15 @@ function once(api: IExtensionApi) {
             ? { allowAutoEnable: optionsIn }
             : optionsIn;
       const onComplete = typeof optionsIn === "function" ? optionsIn : callback;
-      void onStartInstallDownload(api, installManager, downloadId, options, onComplete);
+      const initialProfile = activeProfile(api.getState());
+      void onStartInstallDownload(
+        api,
+        installManager,
+        downloadId,
+        options,
+        onComplete,
+        initialProfile,
+      );
     },
   );
 
@@ -1917,92 +1993,130 @@ function openDuplicateLocation(api: IExtensionApi, modId: string) {
   const state = api.getState();
   const gameMode = activeGameId(state);
   const installPath = installPathForGame(state, gameMode);
-  const modPath = path.join(installPath, modId);
+  const folder = state.persistent.mods[gameMode]?.[modId]?.installationPath;
+  if (!folder) return;
+  const modPath = path.join(installPath, folder);
   opn(modPath).catch(() => null);
 }
 function getModInfo(api: IExtensionApi, gameMode: string, modId: string) {
   const state = api.getState();
   const mods = state.persistent.mods[gameMode] ?? {};
   const profiles = state.persistent.profiles ?? {};
-  const mod = Object.values(mods).find((mod) => mod.id === modId);
+  const mod = mods[modId];
   const version = getSafe(mod, ["attributes", "version"], "Unknown");
   const installTime = getSafe(mod, ["attributes", "installTime"], 0);
-  const profileId = Object.keys(profiles).find((id) =>
-    getSafe(profiles[id], ["modState", modId, "enabled"], false),
+  const profileId = Object.keys(profiles).find(
+    (id) => profiles[id].gameId === gameMode && referencesMod(profiles[id], modId),
   );
   const profName = profiles[profileId]?.name ?? "None";
   return `Profile: ${profName}(${profileId}); Version: ${version}; InstallTime: ${new Date(installTime)}`;
 }
 
-function getDuplicateMods(api: IExtensionApi): IDuplicatesMap {
-  const state: IState = api.store.getState();
-  const gameMode = activeGameId(state);
-  if (gameMode === undefined) {
-    return undefined;
+function referencesMod(profile: IProfile, modId: string) {
+  return profile.modState?.[modId]?.enabled || profile.enabledModsBeforeDisable?.includes(modId);
+}
+
+function duplicateKey(mod: IMod | undefined): string | undefined {
+  if (mod?.state !== "installed" || !mod.archiveId) return undefined;
+  return JSON.stringify([mod.archiveId, mod.attributes?.variant || ""]);
+}
+
+function getDuplicateMods(api: IExtensionApi): IDuplicatesMap | undefined {
+  const state = api.getState();
+  const gameId = activeGameId(state);
+  if (gameId === undefined) return undefined;
+
+  const profiles = Object.values(state.persistent.profiles).filter((p) => p.gameId === gameId);
+  const groups = new Map<string, IMod[]>();
+  for (const [id, mod] of Object.entries(state.persistent.mods[gameId] ?? {})) {
+    const key = duplicateKey(mod);
+    if (key === undefined) continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ ...mod, id });
   }
 
-  if (state.persistent.mods[gameMode] === undefined) {
-    return undefined;
-  }
-
-  const mods = Object.values(state.persistent.mods[gameMode]);
-  const profiles = Object.values(state.persistent.profiles).reduce((accum, profile) => {
-    if (profile.gameId === gameMode) {
-      accum[profile.id] = { modState: profile.modState, name: profile.name };
-    }
-    return accum;
-  }, {});
-
-  const getVariantValue = (mod: IMod) => {
-    const variant = getSafe(mod.attributes, ["variant"], "");
-    return truthy(variant) ? variant : "default";
-  };
-
-  const hasProfileReference = (modId: string) => {
-    for (const prof of Object.values(profiles)) {
-      const enabled = getSafe(prof, ["modState", modId, "enabled"], false);
-      if (enabled) {
-        return true;
-      }
-    }
-    return false;
-  };
-
-  const arcIdsChecked: string[] = [];
+  const duplicates: IDuplicatesMap["duplicates"] = [];
   const preselected: string[] = [];
-  const duplicates = mods.reduce((accum, m1) => {
-    const name = renderModName(m1);
-    if (!truthy(m1.archiveId) || arcIdsChecked.includes(m1.archiveId)) {
-      return accum;
-    }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const ids = group.map((mod) => mod.id);
+    duplicates.push({ name: renderModName(group[0]), ids });
+    const unused = ids.filter((id) => !profiles.some((profile) => referencesMod(profile, id)));
+    preselected.push(...(unused.length === ids.length ? unused.slice(1) : unused));
+  }
+  return duplicates.length > 0 ? { gameId, duplicates, preselected } : undefined;
+}
 
-    const filtered = mods.filter(
-      (m2) =>
-        m1.id !== m2.id &&
-        m1.archiveId === m2.archiveId &&
-        getVariantValue(m1) === getVariantValue(m2),
+function removeDuplicates(api: IExtensionApi, gameId: string, replacements: IRemoveDuplicateMap) {
+  const state = api.getState();
+  const mods = state.persistent.mods[gameId] ?? {};
+  const removed = Object.keys(replacements);
+  const finish = (error?: Error) => {
+    if (error && !(error instanceof UserCanceled))
+      api.showErrorNotification("Failed to remove duplicate mods", error, { allowReport: false });
+    api.events.emit("duplicates-removed", error);
+  };
+  if (
+    activeGameId(state) !== gameId ||
+    removed.length === 0 ||
+    removed.some(
+      (id) =>
+        sharedStagingFolder(gameId, mods, id) ||
+        Object.hasOwn(replacements, replacements[id]) ||
+        duplicateKey(mods[id]) === undefined ||
+        duplicateKey(mods[id]) !== duplicateKey(mods[replacements[id]]),
+    )
+  ) {
+    return finish(
+      new ProcessCanceled(
+        "The duplicate selection changed or a mod shares its installation folder. No mods were removed.",
+      ),
     );
-    if (filtered.length > 0) {
-      if (accum[name] === undefined) {
-        accum[name] = [];
-      }
-      accum[name].push(m1.id);
-      if (!hasProfileReference(m1.id)) {
-        preselected.push(m1.id);
-        return accum;
-      }
-      for (const m of filtered) {
-        accum[name].push(m.id);
-        if (!hasProfileReference(m.id)) {
-          preselected.push(m.id);
-          continue;
+  }
+
+  // Removal disables the active copy before the callback runs.
+  const profiles = Object.values(state.persistent.profiles).filter((p) => p.gameId === gameId);
+  const reconcile = () => {
+    const current = api.getState().persistent;
+    const live = current.mods[gameId] ?? {};
+    const valid = new Map(
+      removed
+        .filter(
+          (id) => !live[id] && duplicateKey(live[replacements[id]]) === duplicateKey(mods[id]),
+        )
+        .map((id) => [id, replacements[id]]),
+    );
+    const actions: Redux.Action[] = [];
+    for (const before of profiles) {
+      const profile = current.profiles[before.id];
+      if (profile?.gameId !== gameId) continue;
+      for (const [id, survivor] of valid) {
+        actions.push(forgetMod(profile.id, id));
+        if (before.modState?.[id]?.enabled && !profile.modState?.[survivor]?.enabled) {
+          actions.push(setModEnabled(profile.id, survivor, true));
         }
       }
+      const saved = profile.enabledModsBeforeDisable;
+      if (saved?.some((id) => valid.has(id))) {
+        const mapped = new Set(saved.map((id) => valid.get(id) ?? id));
+        actions.push(setEnabledModsBeforeDisable(profile.id, [...mapped]));
+      }
     }
-    arcIdsChecked.push(m1.archiveId);
-    return accum;
-  }, {});
-  return Object.keys(duplicates).length > 0 ? { duplicates, preselected } : undefined;
+    batchDispatch(api.store, actions);
+  };
+  try {
+    const handled = api.events.emit("remove-mods", gameId, removed, (err) => {
+      try {
+        reconcile();
+      } catch (error) {
+        return finish(unknownToError(error));
+      }
+      finish(err);
+    });
+    if (!handled) finish(new ProcessCanceled("Mod removal is unavailable"));
+  } catch (error) {
+    finish(unknownToError(error));
+  }
 }
 
 function checkDuplicateMods(api: IExtensionApi): Promise<ITestResult> {
@@ -2031,10 +2145,14 @@ function checkDuplicateMods(api: IExtensionApi): Promise<ITestResult> {
     },
     automaticFix: () =>
       new Promise<void>((fixResolve, fixReject) => {
-        api.store.dispatch(setDialogVisible("duplicates-dialog"));
-        api.events.on("duplicates-removed", () => {
-          fixResolve();
-        });
+        const done = (error?: Error) => (error ? fixReject(error) : fixResolve());
+        api.events.once("duplicates-removed", done);
+        try {
+          api.store.dispatch(setDialogVisible("duplicates-dialog"));
+        } catch (error) {
+          api.events.removeListener("duplicates-removed", done);
+          fixReject(error);
+        }
       }),
   };
 
@@ -2341,35 +2459,9 @@ function init(context: IExtensionContext): boolean {
     LazyComponent(() => require("./views/DuplicatesDialog")),
     () => ({
       onGetDuplicates: () => getDuplicateMods(context.api),
-      onRemoveMods: (dupMap: IRemoveDuplicateMap) => {
-        const state = context.api.getState();
-        const gameMode = activeGameId(state);
-        const profiles = getSafe(state, ["persistent", "profiles"], {});
-        const batchedActions = [];
-        const modIds = Object.keys(dupMap);
-        for (const modId of modIds) {
-          for (const profileId in profiles) {
-            const enabled = getSafe(profiles[profileId], ["modState", modId, "enabled"], false);
-            batchedActions.push(forgetMod(profileId, modId));
-            if (enabled) {
-              if (dupMap[modId] !== undefined) {
-                batchedActions.push(setModEnabled(profileId, dupMap[modId], enabled));
-              }
-            }
-          }
-        }
-        context.api.closeDialog("duplicates-dialog");
-        if (batchedActions.length > 0) {
-          context.api.events.emit("remove-mods", gameMode, modIds, (err) => {
-            if (!err) {
-              context.api.events.emit("duplicates-removed");
-              batchDispatch(context.api.store.dispatch, batchedActions);
-            } else if (!(err instanceof UserCanceled) && !(err instanceof ProcessCanceled)) {
-              context.api.showErrorNotification("Failed to remove mods", err);
-            }
-          });
-        }
-      },
+      onDismiss: () => context.api.events.emit("duplicates-removed", new UserCanceled()),
+      onRemoveMods: (gameId: string, dupMap: IRemoveDuplicateMap) =>
+        removeDuplicates(context.api, gameId, dupMap),
       openDuplicateLocation: (modId: string) => openDuplicateLocation(context.api, modId),
       getModInfo: (gameMode: string, modId: string) => getModInfo(context.api, gameMode, modId),
     }),

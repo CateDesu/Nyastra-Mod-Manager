@@ -201,8 +201,10 @@ export function deriveReducer(
     if (red["__hydrate"] === undefined) {
       red = {
         ...ele.reducers,
-        ["__hydrate"]: (state, payload) =>
-          hydrateRed(state, payload, ele, statePath, false, querySanitize),
+        ["__hydrate"]: (state, payload, meta) =>
+          meta?.verifiedStartup === true
+            ? rehydrate(state, payload, statePath.split(".").slice(1), false, ele.defaults)
+            : hydrateRed(state, payload, ele, statePath, false, querySanitize),
         ["__hydrate_replace"]: (state, payload) =>
           hydrateRed(state, payload, ele, statePath, true, querySanitize),
         ["__persist_push"]: (state, payload) => pushRed(state, payload, statePath),

@@ -25,10 +25,17 @@ test("AppImage startup keeps empty and unset variables out of search paths", asy
       [launcher, "space argument", "literal$()"],
       {
         cwd: tmpdir(),
-        env: { APPDIR: directory, ...Object.fromEntries(variables.map((name) => [name, value])) },
+        env: {
+          ELECTRON_RUN_AS_NODE: "1",
+          NODE_OPTIONS: "--no-warnings",
+          APPDIR: directory,
+          ...Object.fromEntries(variables.map((name) => [name, value])),
+        },
       },
     );
     const result = JSON.parse(stdout);
+    assert.equal(result.env.ELECTRON_RUN_AS_NODE, undefined);
+    assert.equal(result.env.NODE_OPTIONS, undefined);
     assert.deepEqual(result.args, ["space argument", "literal$()"]);
     for (const name of variables) {
       const entries = result.env[name].split(":");

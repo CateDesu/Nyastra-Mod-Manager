@@ -1,10 +1,10 @@
+import { SetupError } from "@/util/CustomErrors";
+
 import type {
   ISupportedResult,
   ITestSupportedDetails,
 } from "../mod_management/types/TestSupported";
 import { VortexModTester } from "./utils/VortexModTester";
-
-let testerInstance: VortexModTester | null = null;
 
 /**
  * Test if files are supported by the FOMOD installer
@@ -21,11 +21,17 @@ export const testSupported = async (
     };
   }
 
-  if (testerInstance === null) {
-    testerInstance = await VortexModTester.create();
-    if (testerInstance === null) return Promise.resolve({ supported: false, requiredFiles: [] });
+  try {
+    const testerInstance = await VortexModTester.create();
+    return testerInstance.testSupport(files, isBasic ? ["Basic"] : ["XmlScript"]);
+  } catch (err) {
+    if (!(err instanceof SetupError) || err.component !== "fomod-native") throw err;
+    const interactive =
+      details?.hasXmlConfigXML ??
+      files.some((file) =>
+        /(?:^|[\\/])fomod[\\/](?:.*[\\/])?(?:moduleconfig|script)\.xml$/i.test(file),
+      );
+    if (interactive) throw err;
+    return { supported: false, requiredFiles: [] };
   }
-
-  const result = testerInstance.testSupport(files, isBasic ? ["Basic"] : ["XmlScript"]);
-  return Promise.resolve(result);
 };

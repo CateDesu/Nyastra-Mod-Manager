@@ -27,6 +27,7 @@ import { loadOrderForProfile } from "../file_based_loadorder/selectors";
 import type { ILoadOrderGameInfo } from "../file_based_loadorder/types/types";
 import InstallManager from "../mod_management/InstallManager";
 import { profilesReducer } from "../profile_management/reducers/profiles";
+import { skipWhileSuppressed, withSuppressedTests } from "../test_runner/suppressedTests";
 import { addExtension } from "./util/extension";
 import InstallDriver from "./util/InstallDriver";
 
@@ -42,7 +43,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-for (const change of ["unchanged", "same-owner", "other-profile"] as const) {
+for (const change of ["unchanged", "same-owner", "other-profile", "retry"] as const) {
   test(`dependency completion postprocess retains source profile: ${change}`, async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "collection-owner-"));
     const staging = path.join(root, "staging");
@@ -202,6 +203,8 @@ for (const change of ["unchanged", "same-owner", "other-profile"] as const) {
         return result?.then ? track(result) : result;
       }),
     );
+    const releases = vi.fn();
+    h.api.ext.withSuppressedTests = withSuppressedTests;
     const driver = new InstallDriver(h.api);
     const manager = new InstallManager(h.api, () => staging);
     const i = managerInternals(manager);
@@ -224,7 +227,19 @@ for (const change of ["unchanged", "same-owner", "other-profile"] as const) {
         return promise;
       };
     const deployments: string[] = [];
-    h.api.events.on("deploy-mods", (cb, profileId) => {
+    const phases: string[] = [];
+    h.api.events.on("deploy-mods", (cb, profileId, _progress, options) => {
+      if (manager.takePhaseRequest(cb, profileId)) {
+        expect(options.failOnError).toBe(true);
+        phases.push(profileId);
+        if (change === "retry" && phases.length === 1) {
+          cb(new Error("deployment failed"));
+          return;
+        }
+        cb(null);
+        return;
+      }
+      expect(options.isCollectionPostprocessCall).toBe(true);
       deployments.push(profileId ?? h.getState().settings.profiles.activeProfileId);
       cb(null);
     });
@@ -233,9 +248,31 @@ for (const change of ["unchanged", "same-owner", "other-profile"] as const) {
     let original: Promise<void> | undefined;
     try {
       await driver.start(a, collection);
-      original = manager.installDependencies(h.api, a, game, collection.id, true, false);
+      h.api.events.on("install-dependencies", (profileId, gameId, mods, silent) => {
+        original = manager.installDependencies(
+          h.api,
+          h.getState().persistent.profiles[profileId],
+          gameId,
+          mods[0],
+          silent,
+          false,
+        );
+      });
+      await driver.continue();
+      expect(driver.step).toBe("installing");
+      if (change === "retry") {
+        expect(skipWhileSuppressed("mod-installed", releases)).toBe(true);
+        h.api.events.emit(
+          "collection-deployment-failed",
+          game,
+          collection.id,
+          b.id,
+          new Error("other profile"),
+        );
+        expect(driver.step).toBe("installing");
+      }
       await entered.promise;
-      if (change !== "unchanged")
+      if (change === "same-owner" || change === "other-profile")
         h.setState((s) => {
           s.settings.profiles.activeProfileId = change === "other-profile" ? b.id : a.id;
           s.settings.profiles.lastActiveProfile[game] = change === "other-profile" ? b.id : a.id;
@@ -243,6 +280,29 @@ for (const change of ["unchanged", "same-owner", "other-profile"] as const) {
       release.resolve();
       await original;
       await drain();
+      if (change === "retry") {
+        expect(phases).toEqual([a.id]);
+        expect(deployments).toEqual([]);
+        expect(driver.step).toBe("prepare");
+        expect(driver.currentSessionId).toBeUndefined();
+        expect(h.getState().session.collections.activeSession).toBeUndefined();
+        expect(h.getState().persistent.profiles[a.id].modState.member.enabled).toBe(true);
+        expect(releases).toHaveBeenCalledOnce();
+        expect(h.errorNotifications).toHaveLength(1);
+        expect(h.errorNotifications[0].title).toContain("deployment failed");
+        expect(skipWhileSuppressed("mod-installed", releases)).toBe(false);
+        await driver.start(a, h.getState().persistent.mods[game][collection.id]);
+        expect(driver.currentSessionId).toBeDefined();
+        expect(skipWhileSuppressed("mod-installed", releases)).toBe(true);
+        expect(Object.values(h.getState().session.collections.activeSession.mods)[0].status).toBe(
+          "installed",
+        );
+        await driver.continue();
+        await original;
+        await drain();
+        expect(driver.step).toBe("review");
+        expect(releases).toHaveBeenCalledOnce();
+      }
       expect(i.mPendingInstalls.size).toBe(0);
       expect(manager.getActiveInstallations()).toEqual([]);
       expect(i.mInstallLimit.mLimit).toBe(5);
@@ -257,9 +317,18 @@ for (const change of ["unchanged", "same-owner", "other-profile"] as const) {
         enabledInB: s.persistent.profiles[b.id].modState.member?.enabled,
       };
 
+      expect(phases).toEqual([a.id]);
       expect(result.enabledInA).toBe(true);
       expect(result.enabledInB).not.toBe(true);
-      expect(h.errorNotifications).toEqual([]);
+      expect(h.errorNotifications).toEqual(
+        change === "retry"
+          ? [
+              expect.objectContaining({
+                title: "Collection installation paused because deployment failed",
+              }),
+            ]
+          : [],
+      );
       expect(await fs.readFile(path.join(staging, "member", "payload.txt"), "utf8")).toBe(
         "existing installed member",
       );

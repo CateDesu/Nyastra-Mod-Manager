@@ -297,3 +297,47 @@ it("resumes a persisted checkpoint from before resolved endpoints were stored", 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it("waits for the renderer to commit invalidation before replacing a short partial", async () => {
+  const server = await createTestServer();
+  const root = await mkdtemp(path.join(tmpdir(), "nyastra-checkpoint-ipc-"));
+  const body = Buffer.from("replacement");
+  const route = server.route(serveFile({ body, acceptRanges: true }));
+  const dest = path.join(root, "part");
+  const manager = new DownloadManager({ concurrency: 1 });
+  const gate = Promise.withResolvers<void>();
+  const id = "invalid";
+  try {
+    await writeFile(dest, "old");
+    handlers.clear();
+    resolveResource.mockReset().mockReturnValue(gate.promise);
+    init(manager);
+    await invoke("download:resume", {
+      downloadId: id,
+      dest,
+      resource: route.url.href,
+      completedRanges: [{ start: 0, end: 4 }],
+      etag: undefined,
+    } satisfies WireDownloadCheckpoint);
+    await vi.waitFor(() =>
+      expect(resolveResource).toHaveBeenCalledWith(
+        "download:invalidate",
+        {},
+        0,
+        expect.any(Number),
+        id,
+        dest,
+        0,
+      ),
+    );
+    expect(await readFile(dest, "utf8")).toBe("old");
+    gate.resolve();
+    await manager.get(id)!.promise;
+    expect(await readFile(dest)).toEqual(body);
+  } finally {
+    gate.resolve();
+    await manager.get(id)?.promise.catch(() => undefined);
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

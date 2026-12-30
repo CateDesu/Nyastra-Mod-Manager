@@ -20,6 +20,7 @@ import {
   registerHarnessGame,
   resetHarnessRegistries,
 } from "../../test-utils/builders";
+import { test as imTest } from "../../test-utils/installManagerTest";
 import { generateCollectionSessionId, modRuleId } from "../../util/collectionInstallSession";
 import { UserCanceled } from "../../util/CustomErrors";
 import * as errorHandling from "../../util/errorHandling";
@@ -29,6 +30,7 @@ import InstallContext from "./InstallContext";
 import InstallManager from "./InstallManager";
 import type { IInstruction } from "./types/IInstallResult";
 import extendAPI from "./util/extendAPI";
+import "./index.js";
 
 afterEach(() => {
   resetHarnessRegistries();
@@ -46,7 +48,6 @@ const deferred = () => {
 
 // One harness retains the API cached by the real setModsEnabled across the retry.
 test("public enable hook cancellation settles before a successful retry", async () => {
-  await import("./index.js");
   expect(globalThis.Promise).toBe(Bluebird);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "nyastra-enable-cancel-"));
   const game = "skyrimse";
@@ -106,6 +107,11 @@ test("public enable hook cancellation settles before a successful retry", async 
   const archive = path.join(directory, "member.zip");
   await new Zip().add(archive, [source]);
   const archiveBefore = fs.readFileSync(archive);
+  h.api.genMd5Hash = () =>
+    Bluebird.resolve({
+      md5sum: "0123456789abcdef0123456789abcdef",
+      numBytes: archiveBefore.length,
+    });
   h.setState((state) => {
     state.persistent.downloads.files.archive = makeDownload({
       id: "archive",
@@ -294,7 +300,6 @@ test("public enable hook cancellation settles before a successful retry", async 
     expect(manager["mDependencyAttempts"].get("source")?.gameId).toBe(game);
     const savedProfile = h.getState().persistent.profiles[profile.id];
     const count = deployments.length;
-    const available = scenario !== "retired" && scenario !== "changed-game";
     // Observe original phase timers without changing when they execute.
     const schedule = globalThis.setTimeout;
     const phaseTimers = vi
@@ -312,7 +317,8 @@ test("public enable hook cancellation settles before a successful retry", async 
         }, delay);
       });
     try {
-      const barrier = track(extendAPI(h.api, manager).awaitNextPhaseDeployment());
+      // The explicit request stays pending until the blocked install is canceled.
+      void track(extendAPI(h.api, manager).awaitNextPhaseDeployment());
       h.setState((state) => {
         if (scenario !== "unchanged")
           state.settings.profiles.activeProfileId =
@@ -321,13 +327,14 @@ test("public enable hook cancellation settles before a successful retry", async 
         if (scenario === "changed-game")
           state.persistent.profiles[profile.id].gameId = crossGame.gameId;
       });
-      await barrier;
-      expect(phase.deployedPhases.has(0)).toBe(available);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      // The retry and cancellation paths drain the outstanding deployment promise.
+      expect(phase.deployedPhases.has(0)).toBe(false);
       expect(phase.isDeploying).not.toBe(true);
       expect(
         deployments.slice(count),
-        "phase deployment must retain its initiating profile and game",
-      ).toEqual(available ? [{ requested: profile.id, effective: profile.id, game }] : []);
+        "an active phase cannot be deployed before enablement completes",
+      ).toEqual([]);
     } finally {
       phaseTimers.mockRestore();
       h.setState((state) => {
@@ -365,6 +372,7 @@ test("public enable hook cancellation settles before a successful retry", async 
     await start();
     await drain();
     checkIdle();
+    expect(deployments).toEqual([{ requested: profile.id, effective: profile.id, game }]);
     expect(callbacks.mock.calls).toEqual([
       [expect.any(UserCanceled), null],
       [null, "member"],
@@ -441,3 +449,273 @@ test("public enable hook cancellation settles before a successful retry", async 
     }
   }
 }, 15_000);
+
+for (const scenario of [
+  "automatic",
+  "explicit",
+  "unfinished",
+  "failure",
+  "canceled",
+  "FOMOD",
+  "retired",
+  "changed-game",
+] as const) {
+  imTest(
+    "collection deployment waits for its phase and keeps the original profile: " + scenario,
+    async ({ makeInstallManager }) => {
+      const profile = makeProfile({ id: "owner" });
+      const other = makeProfile({ id: "other", gameId: "fallout4" });
+      const h = makeInstallManager({
+        profiles: { owner: profile, other },
+        activeProfileId: profile.id,
+        mods: { skyrimse: { source: makeMod({ id: "source", type: "collection" }) } },
+      });
+      const manager = h.manager;
+      const attempt = manager["beginDependencyAttempt"](
+        h.api,
+        profile.gameId,
+        "source",
+        profile.id,
+      );
+      h.setState((s) => {
+        s.session.collections.activeSession = makeSession({
+          collectionId: "source",
+          profileId: profile.id,
+          gameId: profile.gameId,
+          sessionId: generateCollectionSessionId("source", profile.id),
+          mods: {},
+        });
+      });
+      const state = h.phaseTracker.ensure("source");
+      state.allowedPhase = scenario === "FOMOD" ? 4 : 0;
+      if (scenario !== "unfinished") state.downloadsFinished.add(0);
+      if (scenario === "FOMOD") state.activeByPhase.set(4, 1);
+      else state.downloadsFinished.add(4);
+      state.pendingByPhase.set(
+        4,
+        scenario === "FOMOD" ? [] : [() => state.activeByPhase.set(4, 1)],
+      );
+      const deploy = vi.fn((cb, owner, _progress, options) => {
+        expect(state.deploymentPromises.has(0)).toBe(true);
+        expect(state.isDeploying).toBe(true);
+        expect(options.failOnError).toBe(true);
+        expect(options).not.toHaveProperty("isPhaseReady");
+        const request = manager.takePhaseRequest(cb, owner);
+        expect(request.ready()).toBe(true);
+        expect(request.attempt).toBe(attempt);
+        expect(request.phase).toBe(0);
+        expect(manager.takePhaseRequest(cb, owner)).toBeUndefined();
+        expect(owner).toBe(profile.id);
+        cb(scenario === "failure" && deploy.mock.calls.length === 1 ? new Error("failed") : null);
+      });
+      h.api.events.on("deploy-mods", deploy);
+      try {
+        if (scenario === "unfinished" || scenario === "canceled") state.activeByPhase.set(0, 1);
+        const barrier = () => manager.scheduleDeployOnPhaseSettled(h.api, "source", 0, true);
+        if (scenario === "automatic") manager["maybeAdvancePhase"]("source", h.api);
+        const pending =
+          scenario === "FOMOD"
+            ? extendAPI(h.api, manager).awaitNextPhaseDeployment({
+                sourceModId: "source",
+                phase: 4,
+              })
+            : scenario === "automatic"
+              ? state.deploymentPromises.get(0).deploymentPromise
+              : scenario === "explicit"
+                ? extendAPI(h.api, manager).awaitNextPhaseDeployment()
+                : barrier();
+        h.setState((s) => {
+          s.settings.profiles.activeProfileId = other.id;
+          if (scenario === "retired") delete s.persistent.profiles.owner;
+          if (scenario === "changed-game") s.persistent.profiles.owner.gameId = other.gameId;
+        });
+        if (scenario === "unfinished") {
+          expect(barrier()).toBe(pending);
+          await new Promise((resolve) => setTimeout(resolve, 550));
+          expect(deploy).not.toHaveBeenCalled();
+          state.downloadsFinished.add(0);
+          await new Promise((resolve) => setTimeout(resolve, 550));
+          expect(deploy).not.toHaveBeenCalled();
+          state.activeByPhase.set(0, 0);
+          state.pendingByPhase.set(0, [() => state.activeByPhase.set(0, 1)]);
+          await new Promise((resolve) => setTimeout(resolve, 550));
+          expect(deploy).not.toHaveBeenCalled();
+          expect(state.activeByPhase.get(0)).toBe(1);
+          state.activeByPhase.set(0, 0);
+        }
+        if (scenario === "canceled") attempt.cancel();
+        if (scenario === "failure") {
+          await expect(pending).rejects.toThrow("failed");
+          expect(state.deployedPhases.size).toBe(0);
+          expect(state.allowedPhase).toBe(0);
+          expect(state.isDeploying).toBe(false);
+          await barrier();
+        } else await pending;
+        if (["retired", "changed-game", "canceled"].includes(scenario)) {
+          expect(deploy).not.toHaveBeenCalled();
+          expect(state.deployedPhases.size).toBe(0);
+          expect(state.allowedPhase).toBe(0);
+        } else {
+          expect(deploy).toHaveBeenCalledTimes(scenario === "failure" ? 2 : 1);
+          expect(state.deployedPhases).toEqual(new Set([0]));
+          expect(state.allowedPhase).toBe(4);
+          expect(state.activeByPhase.get(4)).toBe(1);
+        }
+        expect(state.deploymentPromises.size).toBe(0);
+      } finally {
+        attempt.cancel();
+      }
+    },
+  );
+}
+
+imTest(
+  "an interactive native FOMOD waits for the previous real phase while its own phase is active",
+  async ({ makeInstallManager }) => {
+    const { install } = await import("../installer_fomod_native/installer.js");
+    const { VortexModInstaller } =
+      await import("../installer_fomod_native/utils/VortexModInstaller.js");
+    const profile = makeProfile({ id: "owner" });
+    const h = makeInstallManager({ profiles: { owner: profile }, activeProfileId: "owner" });
+    const manager = h.manager;
+    const attempt = manager["beginDependencyAttempt"](h.api, profile.gameId, "source", profile.id);
+    const state = h.phaseTracker.ensure("source");
+    state.allowedPhase = 5;
+    state.downloadsFinished.add(2);
+    state.activeByPhase.set(5, 1);
+    Object.assign(h.api.ext, extendAPI(h.api, manager));
+    const entered = deferred();
+    let finish!: (err: Error | null) => void;
+    const deploy = vi.fn((cb) => {
+      finish = cb;
+      entered.resolve();
+    });
+    h.api.events.on("deploy-mods", deploy);
+    const native = vi.spyOn(VortexModInstaller, "create").mockRejectedValue(new UserCanceled());
+    try {
+      const installing = install(h.api, [], "fomod", profile.gameId, undefined, false, {
+        hasXmlConfigXML: true,
+        collection: { sourceModId: "source", phase: 5 },
+      });
+      await entered.promise;
+      expect(native).not.toHaveBeenCalled();
+      expect(state.deploymentPromises.has(2)).toBe(true);
+      expect(state.deploymentPromises.has(5)).toBe(false);
+      finish(null);
+      await expect(installing).rejects.toBeInstanceOf(UserCanceled);
+      expect(native).toHaveBeenCalledTimes(1);
+      expect(state.deployedPhases).toEqual(new Set([2]));
+      expect(state.activeByPhase.get(5)).toBe(1);
+      expect(deploy).toHaveBeenCalledTimes(1);
+    } finally {
+      attempt.cancel();
+    }
+  },
+);
+
+for (const failure of [new Error("deployment failed"), new UserCanceled()]) {
+  imTest(
+    "the outer completion poll stops after " + failure.name,
+    async ({ makeInstallManager }) => {
+      const profile = makeProfile({ id: "owner" });
+      const h = makeInstallManager({ profiles: { owner: profile }, activeProfileId: "owner" });
+      const manager = h.manager;
+      const attempt = manager["beginDependencyAttempt"](
+        h.api,
+        profile.gameId,
+        "source",
+        profile.id,
+      );
+      h.setState((s) => {
+        s.session.collections.activeSession = makeSession({
+          collectionId: "source",
+          profileId: profile.id,
+          gameId: profile.gameId,
+          sessionId: generateCollectionSessionId("source", profile.id),
+          mods: {},
+        });
+      });
+      const state = h.phaseTracker.ensure("source");
+      state.allowedPhase = 0;
+      state.downloadsFinished.add(0);
+      const deploy = vi.fn((cb) => cb(failure));
+      h.api.events.on("deploy-mods", deploy);
+      try {
+        const poll = manager["pollAllPhasesComplete"](h.api, "source");
+        await expect(poll).rejects.toBe(failure);
+        expect(attempt.abort.signal.aborted).toBe(true);
+        expect(deploy).toHaveBeenCalledTimes(1);
+        expect(state.deployedPhases.size).toBe(0);
+        expect(state.deploymentPromises.size).toBe(0);
+      } finally {
+        attempt.cancel();
+      }
+    },
+  );
+}
+
+imTest(
+  "only the installer waiting for this exact prior phase can pass the idle guard",
+  async ({ makeInstallManager }) => {
+    const profile = makeProfile({ id: "owner" });
+    const h = makeInstallManager({
+      profiles: { owner: profile },
+      activeProfileId: "owner",
+      knownGames: [makeGameStored()],
+    });
+    const manager = h.manager;
+    const attempt = manager["beginDependencyAttempt"](h.api, profile.gameId, "source", profile.id);
+    const phase = h.phaseTracker.ensure("source");
+    phase.allowedPhase = 5;
+    phase.downloadsFinished.add(2);
+    phase.activeByPhase.set(5, 1);
+    const hold = deferred();
+    const entered = vi.fn();
+    vi.spyOn(h.api, "emitAndAwait").mockImplementation(async (event) => {
+      if (event === "will-install-mod") {
+        entered();
+        await hold.promise;
+        throw new UserCanceled();
+      }
+      return [];
+    });
+    for (const source of ["source", undefined])
+      manager.install(
+        null,
+        path.join(os.tmpdir(), (source ?? "other") + ".zip"),
+        [profile.gameId],
+        h.api,
+        {},
+        false,
+        false,
+        vi.fn(),
+        profile.gameId,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        source,
+      );
+    try {
+      await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(2));
+      const collection = { sourceModId: "source", phase: 5 };
+      const installer = manager.getActiveInstallations().find((i) => i.sourceModId === "source");
+      manager["mCollectionInstallers"].set(collection, installer);
+      const deploy = vi.fn((cb, profileId) => {
+        const internal = manager.takePhaseRequest(cb, profileId);
+        expect(internal.ready()).toBe(true);
+        expect(manager.getActiveInstallationCount(internal)).toBe(1);
+        expect(manager.getActiveInstallationCount()).toBe(2);
+        cb(null);
+      });
+      h.api.events.on("deploy-mods", deploy);
+      await extendAPI(h.api, manager).awaitNextPhaseDeployment(collection);
+      expect(deploy).toHaveBeenCalledTimes(1);
+      expect(installer.waitingForPhase).toBeUndefined();
+    } finally {
+      hold.resolve();
+      await Promise.all(manager["mRunningInstalls"].values());
+      attempt.cancel();
+    }
+  },
+);

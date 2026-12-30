@@ -8,7 +8,7 @@ import { RateLimitExceeded } from "../../util/github";
 import { clearOAuthCredentials, setOAuthCredentials, setUserAPIKey } from "./actions/account";
 import { setUserInfo } from "./actions/persistent";
 import { userInfo } from "./selectors";
-import { updateKey } from "./util";
+import { requestLogin, submitPersonalKey, updateKey } from "./util";
 
 function deferred() {
   let resolve!: (value: IValidateKeyResponse) => void;
@@ -61,6 +61,24 @@ function setup() {
 }
 
 describe("API key validation ownership", () => {
+  test("resubmitting a refused key settles the next login without a state change", async () => {
+    const { h, nexus, pending, setKey } = setup();
+    const first = updateKey(h.api, nexus, "A");
+    pending[0].reject(new Error("refused"));
+    expect(await first).toBe(false);
+    const callback = vi.fn();
+    await requestLogin(nexus, h.api, callback);
+    const retry = submitPersonalKey(h.api, nexus, "A");
+    expect(setKey).toHaveBeenCalledTimes(2);
+    pending[1].resolve(response(7));
+    expect(await retry).toBe(true);
+    expect(callback).toHaveBeenCalledExactlyOnceWith(null);
+    expect(userInfo(h.getState())?.userId).toBe(7);
+    submitPersonalKey(h.api, nexus, "B");
+    expect(h.getState().confidential.account).toHaveProperty("nexus.APIKey", "B");
+    expect(setKey).toHaveBeenCalledTimes(2);
+  });
+
   test.each(failures)(
     "ignores an old %s after the replacement succeeds",
     async (_label, failure) => {

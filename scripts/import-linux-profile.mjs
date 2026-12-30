@@ -191,6 +191,15 @@ export function importLinuxProfile(sourceDirectory, configHome) {
     throw new Error("The selected directory does not contain a recognized Vortex profile");
   }
   const sourceCanonical = realpathSync(source);
+  if (
+    [source, sourceCanonical].some((directory) =>
+      /\/(?:drive_c|dosdevices\/[a-z]:)(?:\/|$)|\/users\/[^/]+\/appdata\/(?:roaming|local|locallow)(?:\/|$)/i.test(
+        directory,
+      ),
+    )
+  ) {
+    throw new Error("Windows and Wine profiles cannot be imported. Choose a native Linux profile.");
+  }
   const checkClosed = () => {
     const result = spawnSync("fuser", ["-s", lock], { timeout: 10000 });
     if (result.error || ![0, 1].includes(result.status)) {

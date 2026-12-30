@@ -102,3 +102,25 @@ it("hydrates a reload after the previous renderer's queued final diff is written
   expect(loaded).toEqual({ persistent: { profiles: { p: { name: "Queued profile name" } } } });
   expect(order).toEqual(["write completed", "hydration read"]);
 });
+
+it("propagates discovery and hive read failures but accepts an empty database", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "nyastra-ipc-read-"));
+  roots.push(root);
+  transport.base = root;
+  const singleton = DuckDBSingleton.getInstance();
+  await singleton.initialize(path.resolve(import.meta.dirname, "../../build/duckdb-extensions"));
+  const alias = singleton.nextAlias();
+  const level = new LevelPersist(
+    await singleton.attachDatabase(path.join(root, "state"), alias),
+    alias,
+  );
+  initMainPersistence(level);
+  const hydrate = transport.handlers.get("persist:get-hydration")!;
+  expect(await hydrate({})).toEqual({});
+  vi.spyOn(level, "getPersistedHives").mockRejectedValueOnce(new Error("discovery failed"));
+  await expect(hydrate({})).rejects.toThrow("discovery failed");
+  await level.setItem(["persistent", "key"], "1");
+  vi.spyOn(level, "getAllKVs").mockRejectedValueOnce(new Error("read failed"));
+  await expect(hydrate({})).rejects.toThrow("read failed");
+  expect(await hydrate({})).toEqual({ persistent: { key: 1 } });
+});

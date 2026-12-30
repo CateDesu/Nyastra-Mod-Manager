@@ -1,7 +1,5 @@
 import * as path from "path";
 
-import { getErrorCode, unknownToError } from "@vortex/shared";
-
 import { log } from "../../../logging";
 import type {
   IDeployedFile,
@@ -24,6 +22,7 @@ import { showExternalChanges } from "../actions/session";
 import { MERGED_PATH } from "../modMerging";
 import type { FileAction, IFileEntry } from "../types/IFileEntry";
 import { saveActivation } from "./activationStore";
+import { deployedFilePath, isWindowsGame } from "./deploymentNormalize";
 
 async function settleRemovals(operations: PromiseLike<void>[]): Promise<void> {
   try {
@@ -81,8 +80,22 @@ async function applyFileActions(
   const targets = new Map(
     lastDeployment.map((file) => [fileKey(file.source, file.relPath), file.target ?? ""]),
   );
-  const deployedPath = (entry: IFileEntry) =>
-    path.join(outputPath, targets.get(fileKey(entry.source, entry.filePath)) ?? "", entry.filePath);
+  const insensitive = isWindowsGame(gameId);
+  const cache = new Map<string, Promise<string[]>>();
+  const outputs = new Map<IFileEntry, string>();
+  await Promise.all(
+    [...(actionGroups.drop ?? []), ...(actionGroups.import ?? [])].map(async (entry) => {
+      if (!truthy(entry.filePath)) throw new Error("invalid file path");
+      const target = targets.get(fileKey(entry.source, entry.filePath));
+      const output = await deployedFilePath(
+        outputPath,
+        { target, relPath: entry.filePath },
+        insensitive,
+        cache,
+      );
+      outputs.set(entry, output);
+    }),
+  );
   const retireDeployment = (entry: IFileEntry) => {
     lastDeployment = lastDeployment.filter(
       (file) => fileKey(file.source, file.relPath) !== fileKey(entry.source, entry.filePath),
@@ -92,11 +105,13 @@ async function applyFileActions(
 
   // process the actions that the user selected in the dialog
   await settleRemovals(
-    (actionGroups["drop"] || []).map((entry) =>
-      truthy(entry.filePath)
-        ? fs.removeAsync(deployedPath(entry)).then(() => retireDeployment(entry))
-        : Promise.reject(new Error("invalid file path")),
-    ),
+    (actionGroups["drop"] || []).map(async (entry) => {
+      const output = outputs.get(entry);
+      // removeAsync alone treats a disappeared output as success.
+      await fs.lstatAsync(output);
+      await fs.removeAsync(output);
+      retireDeployment(entry);
+    }),
   );
 
   await settleRemovals(
@@ -112,29 +127,12 @@ async function applyFileActions(
   const imports = await Promise.all(
     (actionGroups["import"] || []).map((entry) => {
       const source = path.join(sourcePath, entry.source, entry.filePath);
-      const deployed = deployedPath(entry);
+      const deployed = outputs.get(entry);
       // Secure the replacement before removing either existing copy.
       return fs
         .ensureDirAsync(path.dirname(source))
-        .then(() =>
-          copyFileAtomic(deployed, source)
-            .then(() => fs.unlinkAsync(deployed))
-            .catch((err: unknown) => {
-              if (getErrorCode(err) === "ENOENT") {
-                return fs.statAsync(deployed).then(
-                  () => {
-                    throw err;
-                  },
-                  (sourceError: unknown) => {
-                    if (getErrorCode(sourceError) !== "ENOENT") throw sourceError;
-                    log("warn", "file disappeared", unknownToError(err).message);
-                  },
-                );
-              } else {
-                throw err;
-              }
-            }),
-        )
+        .then(() => copyFileAtomic(deployed, source))
+        .then(() => fs.unlinkAsync(deployed))
         .then(
           () => {
             // A later failure must not make retry delete a completed import.
@@ -178,7 +176,7 @@ async function applyFileActions(
       // A file has been deleted from the staging folder - we need to check whether
       //  the user had set a file override for it.
       const current = testFileOverrides[action.source] || [];
-      testFileOverrides[action.source] = current.concat(deployedPath(action));
+      testFileOverrides[action.source] = current.concat(outputs.get(action));
     }
   });
 
@@ -330,7 +328,7 @@ export function dealWithExternalChanges(
       const userChanges: { [typeId: string]: IFileChange[] } = {};
       let count = 0;
       const state = api.store.getState() as IState;
-      const isInstallingCollection = getCollectionActiveSession(state) !== undefined;
+      const isInstallingCollection = getCollectionActiveSession(state)?.gameId === gameId;
       const context = { isInstallingCollection, recentChanges };
 
       for (const typeId of Object.keys(changes)) {

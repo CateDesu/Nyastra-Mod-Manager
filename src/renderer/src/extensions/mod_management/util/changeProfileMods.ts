@@ -1,9 +1,11 @@
 import type { IExtensionApi } from "@/types/IExtensionContext";
 import type { IState } from "@/types/IState";
 
+import { batchDispatch } from "../../../util/util";
 import {
   setEnabledModsBeforeDisable,
   setModsEnabled,
+  setModEnabled,
 } from "../../profile_management/actions/profiles";
 import { activeProfile } from "../../profile_management/selectors";
 
@@ -20,6 +22,7 @@ export const modEnableControlsBlocked = (state: IState): boolean => {
   const tasks = [
     "conflicts",
     "installing_dependencies",
+    "installing",
     "deployment",
     "deployment_pending",
     "purging",
@@ -89,5 +92,56 @@ export async function changeProfileMods(
     return completed;
   } finally {
     running.delete(api);
+  }
+}
+
+export async function switchModVersion(
+  api: IExtensionApi,
+  profileId: string,
+  previous: string,
+  next: string,
+) {
+  const options = { profileId, reason: "user_manual" as const };
+  const gameId = api.getState().persistent.profiles[profileId]?.gameId;
+  if (!gameId) return;
+  const commit = async () => {
+    const state = api.getState();
+    const profile = state.persistent.profiles[profileId];
+    if (
+      profile?.gameId !== gameId ||
+      profile.pendingRemove ||
+      state.persistent.mods[gameId]?.[next]?.state !== "installed"
+    )
+      return;
+    const saved = profile.enabledModsBeforeDisable;
+    const disable = previous !== next && profile.modState?.[previous]?.enabled;
+    const enable = !profile.modState?.[next]?.enabled;
+    batchDispatch(api.store, [
+      ...(disable ? [setModEnabled(profileId, previous, false)] : []),
+      ...(enable ? [setModEnabled(profileId, next, true)] : []),
+      ...(saved?.includes(previous)
+        ? [
+            setEnabledModsBeforeDisable(profileId, [
+              ...new Set(saved.map((id) => (id === previous ? next : id))),
+            ]),
+          ]
+        : []),
+    ]);
+    if (disable) api.events.emit("mods-enabled", [previous], false, gameId, options);
+    if (enable) api.events.emit("mods-enabled", [next], true, gameId, options);
+  };
+  const withHook = (id: string, enabled: boolean, run: () => Promise<void>) => async () => {
+    await api.withPrePost<void, [string, string[], boolean, typeof options]>("enable-mods", run)(
+      profileId,
+      [id],
+      enabled,
+      options,
+    );
+  };
+  try {
+    const enable = withHook(next, true, commit);
+    await (previous === next ? enable : withHook(previous, false, enable))();
+  } catch (error) {
+    api.showErrorNotification("Failed to switch mod version", error);
   }
 }

@@ -12,6 +12,7 @@ import { IGNORABLE_PREFIXES } from "../../../util/getFileList";
 import { findArchive } from "../../download_management/util/findArchive";
 import { setModArchiveId } from "../actions/mods";
 import type { IMod } from "../types/IMod";
+import { replacingFolder, stagingKey } from "./InstallStaging";
 
 /**
  * reads the installation dir and adds mods missing in our database
@@ -25,17 +26,19 @@ function refreshMods(
   installPath: string,
   knownMods: { [modId: string]: IMod },
   onAddMod: (mod: IMod) => void,
-  onRemoveMods: (names: string[]) => void,
+  onRemoveMods: (modIds: string[]) => void,
 ) {
-  const knownModNames: string[] = Object.keys(knownMods).filter((modId) =>
-    IGNORABLE_PREFIXES.every((prefix) => !modId.toLowerCase().startsWith(prefix)),
-  );
+  const managed = (name: string) =>
+    !IGNORABLE_PREFIXES.some((prefix) => name.toLowerCase().startsWith(prefix));
+  const folder = (id: string, mod: IMod) => mod?.installationPath || id;
+  const knownIds = Object.keys(knownMods).filter((id) => managed(folder(id, knownMods[id])));
+  const knownFolders = new Set(knownIds.map((id) => folder(id, knownMods[id])));
   return Promise.resolve(folderIsMissing(installPath))
     .then((missing) => {
       // Never create the folder we are about to treat as the source of truth:
       // with mods on file, an absent staging folder means unavailable (wrong
       // drive, path not applied yet), not emptied (GH#23981).
-      if (missing && knownModNames.length > 0) {
+      if (missing && knownIds.length > 0) {
         throw new VortexError(`Staging folder is not available: ${installPath}`, {
           kind: "fs:not-found",
           path: installPath,
@@ -46,28 +49,29 @@ function refreshMods(
     .then(() => fs.readdirAsync(installPath))
     .then((allNames: string[]) =>
       Promise.all(
-        allNames.map((modName) =>
-          fs
-            .statAsync(path.join(installPath, modName))
-            .then((stats) => (stats.isDirectory() ? modName : null))
-            .catch(() => null),
-        ),
+        allNames.filter(managed).map(async (modName) => {
+          // A failed stat makes the listing unreliable, even if other entries succeeded.
+          const stats = await fs.statAsync(path.join(installPath, modName));
+          return stats.isDirectory() ? modName : null;
+        }),
       ).then((results) => results.filter((name): name is string => name != null)),
     )
     .then((modNames: string[]) => {
-      const filtered = modNames
-        .filter(
-          (name) => !IGNORABLE_PREFIXES.some((prefix) => name.toLowerCase().startsWith(prefix)),
-        )
-        .map((name) => name.replace(/.installing$/, ""));
-      const addedMods = filtered.filter((name: string) => knownModNames.indexOf(name) === -1);
-      const removedMods = knownModNames.filter((name: string) => filtered.indexOf(name) === -1);
+      const filtered = new Set(
+        modNames.map((name) => (knownFolders.has(name) ? name : name.replace(/\.installing$/, ""))),
+      );
+      const addedMods = [...filtered].filter((name) => !knownFolders.has(name));
+      const collision = addedMods.find((name) => Object.hasOwn(knownMods, name));
+      if (collision !== undefined) {
+        throw new Error("Staging folder conflicts with an existing mod ID: " + collision);
+      }
+      const removedMods = knownIds.filter((id) => !filtered.has(folder(id, knownMods[id])));
 
       if (addedMods.length === 0 && removedMods.length === 0) {
         return Promise.resolve();
       }
 
-      if (filtered.length === 0) {
+      if (filtered.size === 0) {
         log("error", "staging folder read empty, keeping the mod records", {
           stagingFolder: installPath,
           keptRecords: removedMods.length,
@@ -129,7 +133,12 @@ function refreshMods(
                 return fs
                   .statAsync(fullPath)
                   .then((stat: fs.Stats) => {
-                    if (stat.isDirectory()) {
+                    const current = api.getState().persistent.mods[gameId] ?? {};
+                    if (
+                      stat.isDirectory() &&
+                      !Object.hasOwn(current, modName) &&
+                      !Object.values(current).some((mod) => mod.installationPath === modName)
+                    ) {
                       onAddMod({
                         id: modName,
                         type: "",
@@ -170,7 +179,25 @@ function refreshMods(
                     );
                   });
               }),
-            ).then(() => onRemoveMods(removedMods));
+            ).then(async () => {
+              if (!removedMods.length) return;
+              const entries = (await fs.readdirAsync(installPath)).filter(managed);
+              if (!entries.length) return;
+              const present = new Set(
+                entries.flatMap((name) => [
+                  stagingKey(gameId, name),
+                  stagingKey(gameId, name.replace(/\.installing$/, "")),
+                ]),
+              );
+              onRemoveMods(
+                removedMods.filter((id) => {
+                  const name = folder(id, knownMods[id]);
+                  return (
+                    !present.has(stagingKey(gameId, name)) && !replacingFolder(installPath, name)
+                  );
+                }),
+              );
+            });
           } else {
             getApplication().quit();
           }
@@ -184,9 +211,7 @@ function refreshMods(
       // record holding nothing but an archiveId (GH#23981).
       const currentMods = state.persistent.mods[gameId] ?? {};
       Object.keys(currentMods)
-        .filter((modId) =>
-          IGNORABLE_PREFIXES.every((prefix) => !modId.toLowerCase().startsWith(prefix)),
-        )
+        .filter((modId) => managed(folder(modId, currentMods[modId])))
         .forEach((modId) => {
           const mod = currentMods[modId];
           if (

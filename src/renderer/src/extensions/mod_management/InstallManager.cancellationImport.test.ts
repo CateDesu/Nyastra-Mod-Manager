@@ -114,6 +114,9 @@ for (const installWhileDownloading of [false, true])
       const releaseImport = () => {
         if (importReleased) return;
         importReleased = true;
+        const dir = path.join(root, "downloads", "skyrimse");
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, "bundle.7z"), Buffer.alloc(100));
         h.setState((d) => {
           d.persistent.downloads.files.bundle = makeDownload({
             id: "bundle",

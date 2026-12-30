@@ -2,6 +2,8 @@ import { createAction } from "redux-act";
 
 import { log } from "../../../logging";
 
+export const prepareImportedDownloads = createAction("PREPARE_IMPORTED_DOWNLOADS");
+
 export interface IDictionary {
   [key: string]: any;
 }

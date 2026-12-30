@@ -133,7 +133,7 @@ function savedRows(label: string): Array<{ key: string[]; value: string }> {
   return rows;
 }
 
-it.each(["cold", "native lock retry", "Continue recovery", "lock retry beside another owner"])(
+it.each(["cold", "native lock retry", "backup retry", "lock retry beside another owner"])(
   "initializes shipped query results for %s",
   async (mode) => {
     // Retain the real error class while reloading main persistence state.
@@ -157,7 +157,7 @@ it.each(["cold", "native lock retry", "Continue recovery", "lock retry beside an
     const otherRows = savedRows("Other");
     const lockRetry = mode.includes("lock retry");
     const withOtherOwner = mode === "lock retry beside another owner";
-    const recovery = mode === "Continue recovery";
+    const recovery = mode === "backup retry";
     const done = Promise.withResolvers<void>();
     const stop = new Error("stop before Electron UI");
     let singleton = DuckDBSingleton.getInstance();
@@ -286,11 +286,12 @@ it.each(["cold", "native lock retry", "Continue recovery", "lock retry beside an
         validateFiles: async () => {},
         showDialog: async (options: unknown) => {
           dialogs.push(options);
-          // Correct the backup at Continue. This does not simulate corrupt-database repair.
+          // Correct the backup before retrying without database repair.
           await writeFile(
             backup,
             JSON.stringify({ persistent: { profiles: { merged: { name: "Merged" } } } }),
           );
+          return { response: 0 };
         },
         identifyInstallType: () => {},
         migrateIfNecessary: async () => {},
@@ -402,7 +403,7 @@ it.each(["cold", "native lock retry", "Continue recovery", "lock retry beside an
     expect(reopenedRows).toEqual(rows.map(({ value }) => value));
     expect(reopenedMerge).toBe(recovery ? JSON.stringify("Merged") : undefined);
     expect(dialogs).toMatchObject(
-      recovery ? [{ message: "Data corrupted", buttons: ["Continue"] }] : [],
+      recovery ? [{ message: "Invalid state backup", buttons: ["Retry", "Quit"] }] : [],
     );
     expect(lockFailures).toBe(lockRetry ? 1 : 0);
     expect(attempts.map(({ alias }) => alias)).toEqual(

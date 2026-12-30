@@ -12,7 +12,6 @@ import {
   util,
 } from "@nexusmods/vortex-api";
 import Promise from "bluebird";
-import _ from "lodash";
 import * as React from "react";
 import {
   Alert,
@@ -41,6 +40,7 @@ interface IFeedbackFile {
   filePath: string;
   type: string;
   size: number;
+  cleanup?: () => void;
 }
 
 interface IConnectedProps {
@@ -79,6 +79,8 @@ interface IComponentState {
 class FeedbackResponderDialog extends ComponentEx<IProps, IComponentState> {
   private static MAX_ATTACHMENT_SIZE = 20 * 1024 * 1024;
   private static MIN_TEXT_LENGTH = 10;
+
+  private draftGeneration = 0;
 
   constructor(props: IProps) {
     super(props);
@@ -285,15 +287,9 @@ class FeedbackResponderDialog extends ComponentEx<IProps, IComponentState> {
   private remove = (evt) => {
     const { feedbackFiles } = this.state;
     const feedbackFileId = evt.currentTarget.id;
-    const feedbackKeys = Object.keys(feedbackFiles);
-    const idx = feedbackKeys.indexOf(feedbackFileId);
-    const removedFiles = feedbackKeys.splice(idx, 1);
-    this.nextState.feedbackFiles = feedbackKeys.reduce((accum, key) => {
-      if (removedFiles.indexOf(key) === -1) {
-        accum[key] = feedbackFiles[key];
-      }
-      return accum;
-    }, {});
+    if (!Object.hasOwn(feedbackFiles, feedbackFileId)) return;
+    feedbackFiles[feedbackFileId].cleanup?.();
+    delete this.nextState.feedbackFiles[feedbackFileId];
   };
 
   private validateMessage(): string {
@@ -471,47 +467,45 @@ class FeedbackResponderDialog extends ComponentEx<IProps, IComponentState> {
   }
 
   private attachState(stateKey: string, name: string) {
-    const data: Buffer = Buffer.from(JSON.stringify(this.context.api.store.getState()[stateKey]));
-    tmpFile(
-      {
-        prefix: `${stateKey}-`,
-        postfix: ".json",
-      },
-      (err, tmpPath: string, fd: number, cleanup: () => void) => {
-        fs.writeAsync(fd, data, 0, data.byteLength, 0)
-          .then(() => fs.closeAsync(fd))
-          .then(() => {
-            this.addFeedbackFile({
-              filename: name,
-              filePath: tmpPath,
-              size: data.byteLength,
-              type: "State",
-            });
-          });
-      },
-    );
+    this.attachSnapshot(name, stateKey, this.context.api.store.getState()[stateKey]);
   }
 
   private attachActions(name: string) {
+    const generation = this.draftGeneration;
+    (util as any)
+      .getReduxLog()
+      .then((data: unknown) => {
+        if (generation === this.draftGeneration) this.attachSnapshot(name, "events", data);
+      })
+      .catch((err: Error) => this.props.onShowError("Unable to attach file", err));
+  }
+
+  private attachSnapshot(name: string, prefix: string, value: unknown) {
+    const generation = this.draftGeneration;
+    const data = Buffer.from(JSON.stringify(value));
     tmpFile(
-      {
-        prefix: "events-",
-        postfix: ".json",
-      },
-      (err, tmpPath: string, fd: number, cleanup: () => void) => {
-        (util as any).getReduxLog().then((logData: any) => {
-          const data = Buffer.from(JSON.stringify(logData, undefined, 2));
-          fs.writeAsync(fd, data, 0, data.byteLength, 0)
-            .then(() => fs.closeAsync(fd))
-            .then(() => {
-              this.addFeedbackFile({
-                filename: name,
-                filePath: tmpPath,
-                size: data.byteLength,
-                type: "State",
-              });
+      { prefix: `${prefix}-`, postfix: ".json", discardDescriptor: true },
+      (err, filePath: string, _fd, cleanup: () => void) => {
+        if (err) {
+          cleanup?.();
+          this.props.onShowError("Unable to attach file", err);
+          return;
+        }
+        fs.writeFileAsync(filePath, data)
+          .then(() => {
+            if (generation !== this.draftGeneration) return cleanup();
+            this.addFeedbackFile({
+              filename: name,
+              filePath,
+              size: data.byteLength,
+              type: "State",
+              cleanup,
             });
-        });
+          })
+          .catch((error) => {
+            cleanup();
+            this.props.onShowError("Unable to attach file", error);
+          });
       },
     );
   }
@@ -541,12 +535,13 @@ class FeedbackResponderDialog extends ComponentEx<IProps, IComponentState> {
 
   private addFeedbackFile(file: IFeedbackFile) {
     const { onShowError } = this.props;
-    const { feedbackFiles } = this.state;
+    const { feedbackFiles } = this.nextState;
     const size = Object.keys(feedbackFiles).reduce(
-      (prev, key) => prev + feedbackFiles[key].size,
+      (prev, key) => (key === file.filename ? prev : prev + feedbackFiles[key].size),
       0,
     );
     if (size + file.size > FeedbackResponderDialog.MAX_ATTACHMENT_SIZE) {
+      file.cleanup?.();
       onShowError(
         "Attachment too big",
         "Sorry, the combined file size must not exceed 40MB",
@@ -554,6 +549,7 @@ class FeedbackResponderDialog extends ComponentEx<IProps, IComponentState> {
         false,
       );
     } else {
+      feedbackFiles[file.filename]?.cleanup?.();
       this.nextState.feedbackFiles[file.filename] = file;
     }
   }
@@ -601,7 +597,8 @@ class FeedbackResponderDialog extends ComponentEx<IProps, IComponentState> {
       !loggedIn,
       (err: Error) => {
         this.nextState.sending = false;
-        if (err !== null) {
+        if (err != null) {
+          onDismissNotification(notificationId);
           if (err.name === "ParameterInvalid") {
             onShowError("Failed to send feedback", err.message, notificationId, false);
           } else if ((err as any).body !== undefined) {
@@ -614,8 +611,6 @@ class FeedbackResponderDialog extends ComponentEx<IProps, IComponentState> {
           } else {
             onShowError("Failed to send feedback", err, notificationId, false);
           }
-          this.clear();
-          onOpen(false);
           return;
         } else {
           this.context.api.sendNotification({
@@ -644,29 +639,6 @@ class FeedbackResponderDialog extends ComponentEx<IProps, IComponentState> {
           });
         }
 
-        let removeFiles: string[];
-        if (feedbackFiles !== undefined) {
-          removeFiles = Object.keys(feedbackFiles)
-            .filter(
-              (fileId) => ["State", "Dump", "LogCopy"].indexOf(feedbackFiles[fileId].type) !== -1,
-            )
-            .map((fileId) => feedbackFiles[fileId].filePath);
-        }
-
-        if (removeFiles !== undefined) {
-          Promise.each(removeFiles, (removeFile) => fs.removeAsync(removeFile)).catch(
-            (innerErr) => {
-              onShowError(
-                "An error occurred removing temporary feedback files",
-                innerErr,
-                notificationId,
-              );
-
-              return Promise.resolve();
-            },
-          );
-        }
-
         const filteredOut = outstandingIssues.filter(
           (iss) => iss.issue.number !== currentIssue.number,
         );
@@ -682,7 +654,18 @@ class FeedbackResponderDialog extends ComponentEx<IProps, IComponentState> {
       },
     );
   }
+
+  public componentWillUnmount() {
+    this.releaseSnapshots();
+  }
+
+  private releaseSnapshots() {
+    this.draftGeneration++;
+    for (const file of Object.values(this.nextState.feedbackFiles)) file.cleanup?.();
+  }
+
   private clear() {
+    this.releaseSnapshots();
     this.nextState.feedbackFiles = {};
     this.nextState.feedbackMessage = "";
     this.nextState.currentIssue = undefined;

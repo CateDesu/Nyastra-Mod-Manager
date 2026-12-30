@@ -12,13 +12,79 @@ import { normalizeDownloadFileName } from "../download_management/util/downloadN
 import getDownloadPath from "../download_management/util/getDownloadPath";
 import NXMUrl from "../nexus_integration/NXMUrl";
 import { deriveModInstallName } from "./modIdManager";
+import type { IInstruction } from "./types/IInstallResult";
 import getInstallPath from "./util/getInstallPath";
 
 vi.mock("../../logging", () => ({ log: vi.fn() }));
 
 afterEach(() => vi.restoreAllMocks());
 
+test("unsupported installer instructions show local details with only a Close action", async ({
+  makeInstallManager,
+}) => {
+  const { api, manager, notifications } = makeInstallManager();
+  const dialog = vi.spyOn(api, "showDialog");
+  const hash = vi.spyOn(api, "genMd5Hash");
+  manager["reportUnsupported"](api, [{ type: "unsupported", source: "SetOption" }], "/tmp/mod.zip");
+  await notifications.at(-1).actions[0].action(vi.fn());
+  expect(dialog).toHaveBeenCalledWith(
+    "info",
+    "Installer unsupported",
+    expect.objectContaining({ message: "mod.zip\nSetOption" }),
+    [{ label: "Close" }],
+  );
+  expect(hash).not.toHaveBeenCalled();
+});
+
 describe("installer file boundaries", () => {
+  test.for(["missing", "directory", "partial", "generated", "metadata"])(
+    "only fails a copy plan with no payload: %s",
+    async (scenario, { makeInstallManager }) => {
+      const { api, manager, errorNotifications } = makeInstallManager();
+      const root = await mkdtemp(path.join(tmpdir(), "nyastra-copy-plan-"));
+      try {
+        const destination = path.join(root, "staging");
+        await writeFile(path.join(root, "present.txt"), "payload");
+        const instructions: IInstruction[] = [{ type: "attribute", key: "test", value: true }];
+        if (scenario !== "metadata")
+          instructions.push({
+            type: "copy",
+            source: scenario === "directory" ? "missing/" : "absent",
+            destination: "missing",
+          });
+        if (scenario === "partial")
+          instructions.push({ type: "copy", source: "present.txt", destination: "result" });
+        if (scenario === "generated")
+          instructions.push({ type: "generatefile", destination: "result", data: "payload" });
+        const operation = manager["processInstructions"](
+          api,
+          undefined,
+          "mod.zip",
+          root,
+          destination,
+          "skyrimse",
+          "mod",
+          { instructions },
+          undefined,
+          true,
+          undefined,
+        );
+        if (scenario === "missing" || scenario === "directory") {
+          await expect(operation).rejects.toThrow("None of the requested files");
+        } else {
+          await operation;
+          if (scenario !== "metadata")
+            expect(await readFile(path.join(destination, "result"), "utf8")).toBe("payload");
+        }
+        expect(errorNotifications).toHaveLength(
+          scenario === "metadata" || scenario === "directory" ? 0 : 1,
+        );
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("waits for an in-flight file transfer before returning another file's error", async ({
     makeInstallManager,
   }) => {
@@ -300,4 +366,19 @@ describe("installer file boundaries", () => {
     expect(() => new NXMUrl("nxm://../collections/slug/revisions/1")).toThrow();
     expect(() => new NXMUrl("nxm://./mods/1/files/2")).toThrow();
   });
+});
+
+test("collisions and variants use the record key even when id was lost", ({
+  makeInstallManager,
+}) => {
+  const { api, manager, setState } = makeInstallManager();
+  setState((state) => {
+    state.persistent.mods.skyrimse = {
+      stable: { state: "installed", installationPath: "Textures", archiveId: "archive" } as never,
+    };
+  });
+  expect(manager["checkModVariantsExist"](api, "skyrimse", "archive")).toEqual(["stable"]);
+  for (const name of ["STABLE", "textures"]) {
+    expect(manager["checkModNameExists"](name, api, "skyrimse")).toEqual(["stable"]);
+  }
 });

@@ -14,16 +14,22 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import Bluebird from "bluebird";
 import SevenZip from "node-7z";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./getVortexPath", () => ({ default: () => "/migration-fixture" }));
 
+import { downloadArchivePath } from "../extensions/download_management/util/archiveOwnership";
+import { queryInfoInternal } from "../extensions/download_management/util/queryDLInfo";
+import setDownloadGames from "../extensions/download_management/util/setDownloadGames";
 import { onStartInstallDownload } from "../extensions/mod_management/eventHandlers";
 import type InstallManager from "../extensions/mod_management/InstallManager";
 import { appReducer } from "../reducers/app";
+import { downloadsReducer } from "../reducers/downloads";
+import { archiveHash } from "../test-utils/archiveHash";
 import { makeApiHarness, makeDownload, resetHarnessRegistries } from "../test-utils/builders";
-import migrate from "./migrate";
+import migrate, { migrateAtStartup } from "./migrate";
 
 const domain = "skyrimspecialedition";
 const internal = "skyrimse";
@@ -88,7 +94,11 @@ afterEach(async () => {
 });
 
 function setup() {
-  const h = makeApiHarness({}, [{ path: ["app"], reducer: appReducer }]);
+  const h = makeApiHarness({}, [
+    { path: ["app"], reducer: appReducer },
+    { path: ["persistent", "downloads"], reducer: downloadsReducer },
+  ]);
+  h.api.genMd5Hash = archiveHash;
   h.setState((state) => {
     state.settings.downloads.path = path.join(directory, "downloads");
     state.settings.automation = {
@@ -147,11 +157,17 @@ function addDownload(
       localPath,
       game: [domain],
       fileMD5: createHash("md5").update(bytes).digest("hex"),
+      size: bytes.length,
     });
   });
 }
 
-async function install(h: ReturnType<typeof setup>, id: string, bytes: Buffer) {
+async function install(
+  h: ReturnType<typeof setup>,
+  id: string,
+  bytes: Buffer,
+  expectedGames = [internal, domain],
+) {
   const calls: Parameters<InstallManager["install"]>[] = [];
   const callback = vi.fn();
   const extracted = path.join(directory, "installed-" + id);
@@ -177,12 +193,120 @@ async function install(h: ReturnType<typeof setup>, id: string, bytes: Buffer) {
     "selected-domain-archive",
   );
   const current = h.getState().persistent.downloads.files[id];
-  expect(current.game).toEqual([internal, domain]);
+  expect(current.game).toEqual(expectedGames);
   expect(current.fileMD5).toBe(createHash("md5").update(bytes).digest("hex"));
   expect(h.errorNotifications).toEqual([]);
 }
 
 describe("domain migration archive identity", () => {
+  it("keeps imported archives and checkpoints at their original domain without sweeping", async () => {
+    const h = setup();
+    const from = archivePath(h, domain);
+    const bytes = await zip(from, "selected-domain-archive");
+    const orphan = archivePath(h, domain, "untracked.zip");
+    await writeFile(orphan, "orphan");
+    addDownload(h, "selected", bytes);
+    const checkpoint = {
+      downloadId: "selected",
+      resource: "url",
+      dest: from,
+      completedRanges: [{ start: 0, end: 3 }],
+      etag: undefined,
+    };
+    h.setState((state) => {
+      state.settings.gameMode.discovered[internal] = { path: directory };
+      state.persistent.downloads.checkpoints = { selected: checkpoint };
+    });
+    expect(await migrate(h.api.store, "2.0.0", true)).toBe(true);
+    const state = h.getState();
+    const download = state.persistent.downloads.files.selected;
+    expect(download.game).toEqual([domain, internal]);
+    expect(downloadArchivePath(state, download)).toBe(from);
+    const assign = vi.fn((id: string, games: string[], metadata?: boolean) =>
+      setDownloadGames(h.api, id, games, (_name, run) => run(), metadata),
+    );
+    h.api.onAsync("set-download-games", assign);
+    h.api.emitAndAwait = ((event: string, ...args: unknown[]) =>
+      Promise.all(
+        h.api.events.listeners(event).map((listener) => listener(...args)),
+      )) as typeof h.api.emitAndAwait;
+    h.api.lookupModMeta = vi.fn().mockReturnValue(
+      Bluebird.resolve([
+        {
+          key: "metadata",
+          value: {
+            source: "nexus",
+            gameId: internal,
+            domainName: domain,
+            fileName: "mod.zip",
+            sourceURI: `nxm://${domain}/mods/1/files/2`,
+          },
+        },
+      ]),
+    );
+    await queryInfoInternal(h.api, "selected", false);
+    expect(assign).toHaveBeenCalledExactlyOnceWith("selected", [domain, internal], true);
+    const refreshed = h.getState().persistent.downloads.files.selected;
+    expect(refreshed.modInfo.nexus.ids.fileId).toBe(2);
+    expect(refreshed.game).toEqual([domain, internal]);
+    expect(downloadArchivePath(h.getState(), refreshed)).toBe(from);
+    expect(h.getState().persistent.downloads.checkpoints.selected).toEqual(checkpoint);
+    await install(h, "selected", bytes, [domain, internal]);
+    expect(state.persistent.downloads.checkpoints.selected).toEqual(checkpoint);
+    expect(await readFile(from)).toEqual(bytes);
+    expect(await readFile(orphan, "utf8")).toBe("orphan");
+    expect(await readdir(state.settings.downloads.path)).toEqual([domain]);
+    expect(state.app.migrations).toContain("moveDomainFolders_2_1");
+
+    await assign("selected", [internal, domain], false);
+    const moved = h.getState().persistent.downloads;
+    expect(moved.files.selected.game).toEqual([internal, domain]);
+    expect(moved.checkpoints.selected.dest).toBe(archivePath(h, internal));
+    expect(await readFile(archivePath(h, internal))).toEqual(bytes);
+    await expect(stat(from)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("records the running version without migrating a fresh profile", async () => {
+    const h = setup();
+    h.setState((state) => {
+      state.app.appVersion = "";
+      state.app.migrations = [];
+    });
+    expect(await migrateAtStartup(h.api.store, { version: "2.9.2", commandLine: {} })).toBe(true);
+    expect(h.getState().app.appVersion).toBe("2.9.2");
+    expect(h.getState().app.migrations).toEqual([]);
+  });
+
+  it("keeps an ignored mandatory failure pending for the next launch", async () => {
+    const h = setup();
+    const bytes = await zip(archivePath(h, domain), "selected-domain-archive");
+    addDownload(h, "selected", bytes);
+    const blocked = path.dirname(archivePath(h, internal));
+    await writeFile(blocked, "occupied");
+    vi.mocked(window.api.dialog.showMessageBox).mockResolvedValue({
+      response: 0,
+      checkboxChecked: false,
+    });
+    const metadata = { version: "2.9.2", commandLine: {} };
+    const quit = vi.fn().mockResolvedValue(undefined);
+    window.api = { ...window.api, app: { ...window.api.app, exit: quit } };
+    expect(await migrateAtStartup(h.api.store, metadata)).toBe(true);
+    expect(quit).not.toHaveBeenCalled();
+    expect(h.getState().app.migrations).not.toContain("moveDomainFolders_2_1");
+    expect(h.getState().app.appVersion).toBe("2.0.0");
+    vi.mocked(window.api.dialog.showMessageBox).mockResolvedValue({
+      response: 1,
+      checkboxChecked: false,
+    });
+    expect(await migrateAtStartup(h.api.store, metadata)).toBe(false);
+    expect(quit).toHaveBeenCalledExactlyOnceWith(0);
+    expect(h.getState().app.appVersion).toBe("2.0.0");
+    await rm(blocked);
+    expect(await migrateAtStartup(h.api.store, metadata)).toBe(true);
+    expect(h.getState().app.appVersion).toBe("2.9.2");
+    expect(h.getState().app.migrations).toContain("moveDomainFolders_2_1");
+  });
+
   it.each([0, 1, 3])(
     "installs the selected bytes with %s occupied destination names",
     async (occupied) => {

@@ -180,6 +180,7 @@ export class DownloadManager {
     resolver: Resolver<T>,
     chunker: Chunker<T>,
     retry: RetryStrategy = defaultRetryStrategy(),
+    invalidateCheckpoint?: (keepPrefix: number) => Promise<void>,
   ): DownloadHandle<T> {
     return this.#download(
       checkpoint.resource,
@@ -189,6 +190,7 @@ export class DownloadManager {
       retry,
       checkpoint,
       checkpoint.downloadId,
+      invalidateCheckpoint,
     );
   }
 
@@ -218,6 +220,7 @@ export class DownloadManager {
     retry: RetryStrategy,
     checkpoint?: DownloadCheckpoint<T>,
     downloadId: string = randomUUID(),
+    invalidateCheckpoint?: (keepPrefix: number) => Promise<void>,
   ): DownloadHandle<T> {
     const progressReporter = new ProgressReporter();
     const abortController = new AbortController();
@@ -244,6 +247,7 @@ export class DownloadManager {
         {
           abortSignal: abortController.signal,
           checkpoint,
+          invalidateCheckpoint,
           cookieJar: this.#cookieJar,
           progressReporter,
           timeout: this.#timeout,

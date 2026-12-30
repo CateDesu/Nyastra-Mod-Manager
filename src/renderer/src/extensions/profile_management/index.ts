@@ -813,7 +813,7 @@ function unmanageGame(api: IExtensionApi, gameId: string, gameName?: string): Pr
     )
     .then((result) => {
       if (result.action === "Delete profiles") {
-        return purgeMods(api, gameId, true)
+        return purgeMods(api, gameId, true, true)
           .then(() =>
             PromiseBB.map(Object.keys(mods[gameId] ?? {}), (modId) =>
               removeMod(api, gameId, modId),

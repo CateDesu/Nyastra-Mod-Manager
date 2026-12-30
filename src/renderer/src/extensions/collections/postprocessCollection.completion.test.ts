@@ -260,11 +260,19 @@ for (const scenario of [
         return promise;
       };
     const deployments: string[] = [];
+    const phases: string[] = [];
     const deploying = deferred();
     let finishDeploy: (() => void) | undefined;
     const deployCallback = vi.fn();
     let deployFinished = false;
-    h.api.events.on("deploy-mods", (cb, profileId) => {
+    h.api.events.on("deploy-mods", (cb, profileId, _progress, options) => {
+      if (manager.takePhaseRequest(cb, profileId)) {
+        expect(options.failOnError).toBe(true);
+        phases.push(profileId);
+        cb(null);
+        return;
+      }
+      expect(options.isCollectionPostprocessCall).toBe(true);
       deployments.push(profileId);
       finishDeploy = () => {
         if (deployFinished) return;
@@ -312,6 +320,7 @@ for (const scenario of [
       } else if (scenario === "same-collection-other-owner") {
         await driver.start(b, collection);
       }
+      const driverOwnsPhase = driver.profile?.id === a.id;
       const sessionBefore = driver.currentSessionId;
       original = h.emitAndAwait(
         "install-from-dependencies",
@@ -378,6 +387,8 @@ for (const scenario of [
         b: oldB.map((v) => v.id),
         deployments: [a.id],
       });
+      if (scenario === "manual-recommended") expect(driver.collection).toBeUndefined();
+      expect(phases).toEqual(driverOwnsPhase ? [a.id] : []);
       expect(completions).toEqual([[game, collection.id, scenario === "manual-recommended", a.id]]);
       expect(deployCallback).toHaveBeenCalledTimes(1);
       expect(scans).toBe(scenario.endsWith("plugin-scan") ? 1 : 0);

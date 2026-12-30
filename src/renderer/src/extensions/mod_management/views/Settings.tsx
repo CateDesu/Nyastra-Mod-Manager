@@ -803,22 +803,12 @@ class Settings extends ComponentEx<IProps, IComponentState> {
   }
 
   private purgeActivation(): Promise<void> {
-    const { currentActivator } = this.props;
-    const { supportedActivators } = this.state;
-
-    // can't purge if there is no deployment method but there shouldn't be
-    // anything _to_ purge
-    if (
-      supportedActivators === undefined ||
-      supportedActivators.length === 0 ||
-      currentActivator === undefined
-    ) {
-      return Promise.resolve();
-    }
-
     return new Promise((resolve, reject) => {
-      this.context.api.events.emit("purge-mods", true, (err) =>
-        err !== null ? reject(err) : resolve(),
+      this.context.api.events.emit(
+        "purge-mods",
+        false,
+        (err) => (err !== null ? reject(err) : resolve()),
+        { failOnError: true },
       );
     });
   }
@@ -838,7 +828,7 @@ class Settings extends ComponentEx<IProps, IComponentState> {
     const { currentActivator } = this.state;
 
     this.nextState.changingActivator = true;
-    this.querySwitch(currentActivator)
+    return this.querySwitch(currentActivator)
       .then(() => this.purgeActivation())
       .catch((err) => {
         if (!(err instanceof NoDeployment)) {
@@ -874,7 +864,7 @@ class Settings extends ComponentEx<IProps, IComponentState> {
         if (err instanceof UserCanceled) {
           return;
         }
-        if (err instanceof TemporaryError) {
+        if (err instanceof TemporaryError || err instanceof ProcessCanceled) {
           onShowError("Failed to purge previous deployment, please try again", err, false);
           return;
         }

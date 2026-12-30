@@ -3,6 +3,8 @@ import type { IChoiceType, IModReference } from "./IMod";
 
 export type ProgressDelegate = (perc: number) => void;
 export interface IInstallationDetails {
+  /** Identifies the collection and phase that requested this installation. */
+  collection?: { sourceModId: string; phase: number };
   // At time of writing, this is primarily used to avoid using stop patterns
   //  when instructions are being overridden by an instructions override file.
   hasInstructionsOverrideFile?: boolean;
@@ -20,5 +22,6 @@ export type InstallFunc = (
   choices?: IChoiceType,
   unattended?: boolean,
   archivePath?: string,
+  /** Supplies the installer with archive and collection details. */
   options?: IInstallationDetails,
 ) => PromiseLike<IInstallResult>;

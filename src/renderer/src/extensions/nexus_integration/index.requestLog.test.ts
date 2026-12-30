@@ -44,7 +44,7 @@ test.for([
     harness.setState((state) => {
       state.confidential.account = { nexus: { APIKey: key } };
       state.session.base = { networkConnected: true } as typeof state.session.base;
-      state.settings["nexus"] = { associateNXM: true };
+      state.settings["nexus"] = { associateNXM: method === "setKey" };
     });
     harness.api.registerProtocol = vi.fn().mockResolvedValue(false);
     harness.api.registerRepositoryLookup = vi.fn();
@@ -60,6 +60,12 @@ test.for([
     const transport = Nexus.prototype as unknown as {
       request: (url: string, args: { headers: Record<string, string> }) => Promise<unknown>;
     };
+    const temporaryKey = "sentinel-download-key";
+    const modInfo = vi.spyOn(Nexus.prototype, "getModInfo");
+    const download = vi
+      .spyOn(Nexus.prototype, "getDownloadURLs")
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error("rejected " + temporaryKey));
     let rejectValidation = false;
     const failure = new HTTPError(
       503,
@@ -102,6 +108,22 @@ test.for([
       expect(harness.getState().persistent["nexus"].userInfo?.userId).toBe(7);
       expect(writes.join("\n")).toContain("setKey (");
     });
+    expect(harness.api.registerProtocol).toHaveBeenCalledWith(
+      "nxm",
+      method === "setKey",
+      expect.any(Function),
+    );
+    expect(modInfo).not.toHaveBeenCalledWith(1, "site");
+    if (method === "setKey" && !rejected) {
+      await nexus.getDownloadURLs(123, 456, temporaryKey, 999, "fixture");
+      await expect(nexus.getDownloadURLs(123, 456, temporaryKey, 999, "fixture")).rejects.toThrow(
+        "rejected <redacted>",
+      );
+      expect(download).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(writes.join("\n")).toMatch(/failed - .* getDownloadURLs/));
+      expect(writes.join("\n")).toMatch(/success - .* getDownloadURLs/);
+      expect(writes.join("\n")).not.toContain(temporaryKey);
+    }
     writes.length = 0;
     rejectValidation = rejected;
 

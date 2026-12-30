@@ -1,10 +1,10 @@
 import type { IDeployOptions } from "./IDeployOptions";
 
 export interface IModsAPIExtension {
-  // Await the deployment of mods for the next phase in an active collection installation
-  awaitNextPhaseDeployment?: () => Promise<void>;
+  /** Waits for earlier phases of the supplied installation or the current phase otherwise. */
+  awaitNextPhaseDeployment?: (collection?: { sourceModId: string; phase: number }) => Promise<void>;
 
-  // Await the deployment of mods for the specified profile
+  /** Waits for mod deployment for the specified profile. */
   awaitModsDeployment?: (
     profileId?: string,
     progressCB?: (text: string, percent: number) => void,

@@ -213,6 +213,7 @@ export const modsReducer: IReducerSpec = {
   verifiers: {
     _: {
       type: "object",
+      noNull: true,
       description: () => "Severe! Corrupted mod list",
       // only delete the individual corrupt game entry, never propagate upward
       // to avoid wiping the entire persistent.mods tree
@@ -220,6 +221,7 @@ export const modsReducer: IReducerSpec = {
       elements: {
         _: {
           type: "object",
+          noNull: true,
           description: () => "Corrupted mod info will be reset",
           deleteBroken: true,
           elements: {

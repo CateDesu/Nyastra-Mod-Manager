@@ -374,7 +374,7 @@ async function pauseCollection(
       api.events.emit("pause-download", dlId);
     }
   });
-  await api.emitAndAwait("cancel-dependency-install", modId);
+  await api.emitAndAwait("cancel-dependency-install", modId, gameId);
 
   // Only "remove" (deleting the collection via the overview UI) abandons the install
   // as a terminal cancel. Everything else - user pause, logout, game switch, and the

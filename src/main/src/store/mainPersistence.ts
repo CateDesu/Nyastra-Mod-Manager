@@ -145,14 +145,13 @@ export function finalizeMainWrite(): Promise<void> {
 }
 
 export async function closeMainPersistence(): Promise<void> {
-  if (mainPersistor !== undefined) {
-    await mainPersistor.finalizeWrite();
+  try {
+    await finalizeMainWrite();
+  } finally {
+    await levelPersist?.close();
+    mainPersistor = undefined;
+    levelPersist = undefined;
   }
-  if (levelPersist !== undefined) {
-    await levelPersist.close();
-  }
-  mainPersistor = undefined;
-  levelPersist = undefined;
 }
 
 export async function readPersistedValue<T>(hive: string, path: string[]): Promise<T | undefined> {
@@ -200,39 +199,22 @@ export async function writePersistedValue<T>(
 
 export async function readHiveData(hive: string): Promise<{ [key: string]: Serializable }> {
   if (mainPersistor === undefined || levelPersist === undefined) {
-    return {};
+    throw new Error("Main persistence is not initialized");
   }
 
-  const persistor = mainPersistor;
-  try {
-    const subPersistor = new SubPersistor(levelPersist, hive);
-    return await persistor.insertPersistor(hive, subPersistor);
-  } catch (err) {
-    const message = getErrorMessageOrDefault(err);
-    log("warn", "Could not read hive data", { hive, error: message });
-    return {};
-  }
+  return registerHive(hive);
 }
 
 export async function getPersistedHives(): Promise<string[]> {
-  if (levelPersist === undefined) {
-    return [];
-  }
-
-  try {
-    return await levelPersist.getPersistedHives();
-  } catch (err) {
-    const message = getErrorMessageOrDefault(err);
-    log("warn", "Could not get persisted hives", { error: message });
-    return [];
-  }
+  if (levelPersist === undefined) throw new Error("Main persistence is not initialized");
+  return levelPersist.getPersistedHives();
 }
 
 export async function registerAllPersistedHives(): Promise<{
   [hive: string]: Serializable;
 }> {
   if (mainPersistor === undefined || levelPersist === undefined) {
-    return {};
+    throw new Error("Main persistence is not initialized");
   }
 
   const persistence = levelPersist;
@@ -244,14 +226,8 @@ export async function registerAllPersistedHives(): Promise<{
     const result: { [hive: string]: Serializable } = {};
 
     for (const hive of hives) {
-      try {
-        const subPersistor = new SubPersistor(persistence, hive);
-        result[hive] = await redux.insertPersistor(hive, subPersistor);
-      } catch (err) {
-        const message = getErrorMessageOrDefault(err);
-        log("warn", "Could not register hive", { hive, error: message });
-        result[hive] = {};
-      }
+      const subPersistor = new SubPersistor(persistence, hive);
+      result[hive] = await redux.insertPersistor(hive, subPersistor);
     }
 
     return result;

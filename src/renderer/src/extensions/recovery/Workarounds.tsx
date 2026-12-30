@@ -1,6 +1,7 @@
 import * as path from "path";
 
 import { getErrorCode, getErrorMessageOrDefault } from "@vortex/shared";
+import { parseStateBackup } from "@vortex/shared/state";
 import type PromiseBB from "bluebird";
 import * as React from "react";
 import { Button, ControlLabel, FormGroup, HelpBlock } from "react-bootstrap";
@@ -158,7 +159,17 @@ class Settings extends ComponentEx<IProps, {}> {
         filePath = path.join(basePath, selected + ".json");
       }
       if (filePath !== undefined) {
-        const fileName = path.basename(filePath);
+        try {
+          parseStateBackup((await fs.readFileAsync(filePath)).toString("utf8"));
+        } catch (error) {
+          await onShowDialog(
+            "error",
+            "Invalid state backup",
+            { text: getErrorMessageOrDefault(error) },
+            [{ label: "Close" }],
+          );
+          return;
+        }
         const stats: fs.Stats = await fs.statAsync(filePath);
         const confirm = await onShowDialog(
           "question",

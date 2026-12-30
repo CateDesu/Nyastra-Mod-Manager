@@ -314,3 +314,25 @@ it("does not rebase a copied path that now crosses an external symlink", async (
   expect(db.read("app###extensions###ext###path")).toBe(previous);
   expect(db.read("app###extensions###ext###enabled")).toBe(false);
 });
+
+it("anchors imported relative patterns once and keeps the import identity on restart", async () => {
+  const db = database({
+    "settings###downloads###path": "archives",
+    "settings###mods###installPath###a": "stage/{GAME}",
+    "settings###mods###installPath###b": "/external/{USERNAME}",
+    "settings###mods###installPath###c": "{userdata}/mods/{GAME}",
+  });
+  expect(await finishProfileImport(db.persistor, root)).toBe(false);
+  await writeFile(
+    path.join(root, "nyastra-import.json"),
+    JSON.stringify({ version: 2, source: "/source", sourceCanonical: "/source" }),
+  );
+  expect(await finishProfileImport(db.persistor, root)).toBe(true);
+  expect(db.read("settings###downloads###path")).toBe("/source/archives");
+  expect(db.read("settings###mods###installPath###a")).toBe("/source/stage/{GAME}");
+  expect(db.read("settings###mods###installPath###b")).toBe("/external/{USERNAME}");
+  expect(db.read("settings###mods###installPath###c")).toBe("/source/mods/{GAME}");
+  db.values.set("settings###downloads###path", '"new-relative"');
+  expect(await finishProfileImport(db.persistor, root)).toBe(true);
+  expect(db.read("settings###downloads###path")).toBe("new-relative");
+});

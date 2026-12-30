@@ -31,6 +31,10 @@ import { getSafe } from "../../util/storeHelper";
 import { batchDispatch, truthy } from "../../util/util";
 import { emitModRemoved } from "../analytics/mixpanel/modChangeAnalytics";
 import type { IDownload } from "../download_management/types/IDownload";
+import {
+  archiveStorageGame,
+  captureDownloadIdentity,
+} from "../download_management/util/archiveOwnership";
 import getDownloadGames from "../download_management/util/getDownloadGames";
 import { supportsDownload } from "../download_management/util/metadataScope";
 import { SITE_ID } from "../gamemode_management/constants";
@@ -59,7 +63,7 @@ import type { IRemoveModOptions } from "./types/IRemoveModOptions";
 import {
   getManifest,
   loadActivation,
-  purgeDeployedFiles,
+  purgeManifest,
   saveActivation,
   withActivationLock,
 } from "./util/activationStore";
@@ -72,6 +76,8 @@ import {
   getSupportedActivators,
 } from "./util/deploymentMethods";
 import { dropMissingMods } from "./util/dropMissingMods";
+import { captureInstallArchive } from "./util/installArchive";
+import { removalFolderOwners } from "./util/InstallStaging";
 import modName from "./util/modName";
 import queryGameId from "./util/queryGameId";
 import refreshMods from "./util/refreshMods";
@@ -208,25 +214,29 @@ async function purgeOldMethod(
             from: manifests[typeId].targetPath,
             to: modPaths[typeId],
           });
-          await purgeDeployedFiles(modPaths[typeId], deployments[typeId]);
+          await purgeManifest(
+            api,
+            gameId,
+            typeId,
+            modPaths[typeId],
+            stagingPath,
+            manifests[typeId],
+            false,
+            true,
+          );
         } else {
           await oldActivator.purge(instPath, modPaths[typeId], profile.gameId);
         }
+        await saveActivation(
+          gameId,
+          typeId,
+          state.app.instanceId,
+          modPaths[typeId],
+          stagingPath,
+          [],
+          oldActivator.id,
+        );
       }
-      // save (empty) activation - parallel is fine here, no ordering dependency
-      await Promise.all(
-        Object.keys(modPaths).map((typeId) =>
-          saveActivation(
-            gameId,
-            typeId,
-            state.app.instanceId,
-            modPaths[typeId],
-            stagingPath,
-            [],
-            oldActivator.id,
-          ),
-        ),
-      );
     } finally {
       await oldActivator.postPurge();
     }
@@ -494,7 +504,10 @@ export function onGameModeActivated(
         (mod: IMod) => {
           api.store.dispatch(addMod(gameId, mod));
         },
-        (modNames: string[]) => dropMissingMods(api, gameId, knownMods, modNames),
+        (modIds: string[]) => {
+          if (installPathForGame(api.getState(), gameId) === instPath)
+            dropMissingMods(api, gameId, knownMods, modIds);
+        },
       ),
     )
     .then(() => {
@@ -537,7 +550,10 @@ export function onPathsChanged(
       installPath(state),
       knownMods,
       (mod: IMod) => store.dispatch(addMod(gameMode, mod)),
-      (modNames: string[]) => dropMissingMods(api, gameMode, knownMods, modNames),
+      (modIds: string[]) => {
+        if (installPathForGame(api.getState(), gameMode) === installPath(state))
+          dropMissingMods(api, gameMode, knownMods, modIds);
+      },
     )
       .then(() => updateDeploymentMethod(api, profile))
       .catch((err: Error) => {
@@ -620,6 +636,7 @@ async function undeploy(
   activators: IDeploymentMethod[],
   gameMode: string,
   mods: IMod[],
+  onMutation?: () => void,
 ): Promise<void> {
   const store = api.store;
   const state: IState = store.getState();
@@ -676,52 +693,49 @@ async function undeploy(
   resetDeploymentFailures(api, gameMode);
 
   try {
-    await Promise.all(
-      Object.keys(byModTypes).map(async (typeId) => {
-        const subdir = genSubDirFunc(game, getModType(typeId));
-        const deployPath = modPaths[typeId || ""];
-        if (deployPath === undefined) {
-          return;
-        }
-        let normalize: Normalize;
-        try {
-          normalize = await getNormalizeFunc(deployPath);
-          const lastActivation = await loadActivation(
-            api,
-            gameMode,
-            typeId,
-            deployPath,
-            stagingPath,
-            activator,
-          );
-          await activator.prepare(deployPath, false, lastActivation, normalize);
-          await Promise.all(
-            byModTypes[typeId].map((mod) =>
-              activator.deactivate(
-                path.join(stagingPath, mod.installationPath),
-                subdir(mod),
-                mod.installationPath,
-              ),
-            ),
-          );
-        } catch (err) {
-          if (activator.cancel !== undefined) {
-            activator.cancel(gameMode, deployPath, stagingPath);
-          }
-          throw err;
-        }
-        const newActivation = await activator.finalize(gameMode, deployPath, stagingPath);
-        await saveActivation(
+    for (const typeId of Object.keys(byModTypes)) {
+      const subdir = genSubDirFunc(game, getModType(typeId));
+      const deployPath = modPaths[typeId || ""];
+      if (deployPath === undefined) {
+        continue;
+      }
+      let normalize: Normalize;
+      try {
+        normalize = await getNormalizeFunc(deployPath);
+        const lastActivation = await loadActivation(
+          api,
           gameMode,
           typeId,
-          state.app.instanceId,
           deployPath,
           stagingPath,
-          newActivation,
-          activator.id,
+          activator,
         );
-      }),
-    );
+        await activator.prepare(deployPath, false, lastActivation, normalize);
+        for (const mod of byModTypes[typeId]) {
+          onMutation?.();
+          await activator.deactivate(
+            path.join(stagingPath, mod.installationPath),
+            subdir(mod),
+            mod.installationPath,
+          );
+        }
+      } catch (err) {
+        if (activator.cancel !== undefined) {
+          activator.cancel(gameMode, deployPath, stagingPath);
+        }
+        throw err;
+      }
+      const newActivation = await activator.finalize(gameMode, deployPath, stagingPath);
+      await saveActivation(
+        gameMode,
+        typeId,
+        state.app.instanceId,
+        deployPath,
+        stagingPath,
+        newActivation,
+        activator.id,
+      );
+    }
     if (reportRecordedFailures(api, gameMode).length > 0) {
       throw new TemporaryError("Some mod files could not be undeployed");
     }
@@ -738,6 +752,8 @@ function undeployMods(
   activators: IDeploymentMethod[],
   gameId: string,
   mods: IMod[],
+  replacing = false,
+  onMutation?: () => void,
 ) {
   // don't try to undeploy a mod that has no installation path (it can't be deployed
   // anyway)
@@ -746,8 +762,18 @@ function undeployMods(
   const state = api.getState();
   const active = activeProfile(state);
   const profileId = active?.gameId === gameId ? active.id : lastActiveProfileForGame(state, gameId);
-  return undeploy(api, activators, gameId, mods).catch((err) => {
-    if (!["ENOENT", "ENOTFOUND"].includes(getErrorCode(err))) {
+  return withActivationLock(async () => {
+    let captured = false;
+    const captureOwner = () => {
+      if (!captured) onMutation?.();
+      captured = true;
+    };
+    await undeploy(api, activators, gameId, mods, captureOwner);
+    // A later staging rollback also needs the owner when no files were deployed.
+    captureOwner();
+  }).catch((err) => {
+    // A full deployment here would wait for the replacement itself.
+    if (replacing || !["ENOENT", "ENOTFOUND"].includes(getErrorCode(err))) {
       throw err;
     }
     return api
@@ -796,7 +822,7 @@ export function onRemoveMods(
   gameId: string,
   modIds: string[],
   callback?: (error: Error) => void,
-  options?: IRemoveModOptions,
+  options?: IRemoveModOptions & { onUndeploy?: () => void },
 ) {
   const store = api.store;
   const state: IState = store.getState();
@@ -824,20 +850,6 @@ export function onRemoveMods(
 
   const profileId = state.settings.profiles.lastActiveProfile[gameId];
 
-  // is it even a plausible scenario that there is no profile active?
-  if (profileId !== undefined) {
-    // Disable automatic deployment if it's active, a deployment
-    //  event will occur once the mods have been successfully removed
-    //  anyway.
-    setModsEnabled(api, profileId, modIds, false, {
-      installed: options?.incomplete,
-      allowAutoDeploy: false,
-      willBeReplaced: options?.willBeReplaced,
-      // this disable is a mechanical step of removal; the removal itself is tracked separately.
-      skipStateChangeEvent: true,
-    });
-  }
-
   // undeploy mods, otherwise we'd leave orphaned links in the game directory
   const installationPath = installPathForGame(state, gameId);
 
@@ -849,31 +861,91 @@ export function onRemoveMods(
     .filter((modId) => mods[modId] !== undefined)
     .map((modId) => ({ ...mods[modId], id: modId }));
 
+  const removalIds = removeMods.map((mod) => mod.id);
   // TODO: no indication anything is happening until undeployment was successful.
   //   we used to remove the mod right away but then if undeployment failed the mod was gone
   //   anyway
 
   store.dispatch(startActivity("mods", `removing_${modIds[0]}`));
 
-  api
-    .emitAndAwait(
-      "will-remove-mods",
-      gameId,
-      removeMods.map((mod) => mod.id),
-      options,
+  const folders = options?.willBeReplaced
+    ? []
+    : removeMods.filter((mod) => truthy(mod.installationPath)).map((mod) => mod.id);
+  const checkFolders = async () => {
+    if (!folders.length) return new Map<string, string>();
+    const live = api.getState();
+    const current = live.persistent.mods[gameId] ?? {};
+    if (
+      installPathForGame(live, gameId) !== installationPath ||
+      folders.some((id) => current[id]?.installationPath !== mods[id]?.installationPath)
+    ) {
+      throw new ProcessCanceled("The mod installation folder changed");
+    }
+    const identities = await removalFolderOwners(installationPath, gameId, current, folders);
+    const latest = api.getState();
+    if (
+      installPathForGame(latest, gameId) !== installationPath ||
+      latest.persistent.mods[gameId] !== current
     )
-    .then(() => undeployMods(api, activators, gameId, removeMods))
+      throw new ProcessCanceled("The staging folder changed during removal");
+    return identities;
+  };
+  let owners: Map<string, string>;
+  checkFolders()
+    .then(async (initial) => {
+      owners = initial;
+      // is it even a plausible scenario that there is no profile active?
+      if (profileId !== undefined && !options?.willBeReplaced) {
+        // Disable automatic deployment if it's active, a deployment
+        //  event will occur once the mods have been successfully removed
+        //  anyway.
+        setModsEnabled(api, profileId, modIds, false, {
+          installed: options?.incomplete,
+          allowAutoDeploy: false,
+          willBeReplaced: options?.willBeReplaced,
+          // this disable is a mechanical step of removal; the removal itself is tracked separately.
+          skipStateChangeEvent: true,
+        });
+      }
+
+      await api.emitAndAwait("will-remove-mods", gameId, removalIds, options);
+    })
+    .then(() =>
+      undeployMods(
+        api,
+        activators,
+        gameId,
+        removeMods,
+        options?.willBeReplaced,
+        options?.onUndeploy,
+      ),
+    )
     .then(async () => {
       let completedCount = 0;
       const totalCount = removeMods.length;
       let batched = [];
       let removalError: Error | undefined;
-      await Promise.all(
-        removeMods.map(async (mod: IMod) => {
+      const prepared = await Promise.all(
+        removeMods.map(async (mod) => {
           const forwardOptions = { ...(options || {}), modData: { ...mod } };
           try {
             await api.emitAndAwait("will-remove-mod", gameId, mod.id, forwardOptions);
-            if (truthy(mod) && truthy(mod.installationPath)) {
+            return { mod, forwardOptions };
+          } catch (error) {
+            removalError ??= unknownToError(error);
+            return undefined;
+          }
+        }),
+      );
+      const live = await checkFolders();
+      await Promise.all(
+        prepared.map(async (item) => {
+          if (!item) return;
+          const { mod, forwardOptions } = item;
+          try {
+            if (!options?.willBeReplaced && truthy(mod.installationPath)) {
+              if (owners.get(mod.id) !== live.get(mod.id))
+                throw new ProcessCanceled("The mod installation folder changed");
               const fullModPath = path.join(installationPath, mod.installationPath);
               log("debug", "removing files for mod", {
                 game: gameId,
@@ -890,9 +962,11 @@ export function onRemoveMods(
             // Tell the deployment flow this removal is expected, so the
             // next external-changes scan auto-resolves the now-srcdeleted
             // manifest entries instead of surfacing a confusing dialog.
-            installManager.markRecentRemoval(mod.installationPath);
+            installManager.markRecentRemoval(mod.installationPath, gameId);
 
-            batched.push(removeMod(gameId, mod.id));
+            // Replacement publishes the new record and swaps staging together.
+            if (options?.willBeReplaced) store.dispatch(setDeploymentNecessary(gameId, true));
+            else batched.push(removeMod(gameId, mod.id));
             if (batched.length >= 10 || completedCount + 1 === totalCount) {
               batchDispatch(store, batched);
               batched = [];
@@ -949,7 +1023,7 @@ export function onRemoveMods(
     .finally(() => {
       log("debug", "done removing mods", { game: gameId, mods: modIds });
       store.dispatch(stopActivity("mods", `removing_${modIds[0]}`));
-      return api.emitAndAwait("did-remove-mods", gameId, removeMods);
+      return api.emitAndAwait("did-remove-mods", gameId, removalIds);
     });
 }
 
@@ -996,6 +1070,7 @@ export async function onStartInstallDownload(
   downloadId: string,
   options: IInstallOptions,
   callback?: (error: Error | null, id?: string) => void,
+  initialProfile = activeProfile(api.getState()),
 ) {
   const store = api.store;
   const state: IState = store.getState();
@@ -1052,23 +1127,21 @@ export async function onStartInstallDownload(
     if (converted !== id.toLowerCase()) return converted;
     return convertNXMIdReverse(games, id);
   };
-  const useTargetProfile = nexusMod || options.profileId !== undefined;
-  const targetGameId = useTargetProfile ? resolveGame(archiveGameId) : convertedGameId;
+  const targetGameId =
+    nexusMod || options.profileId !== undefined ? resolveGame(archiveGameId) : convertedGameId;
   const requestedProfile =
-    useTargetProfile && options.profileId !== undefined
-      ? profileById(state, options.profileId)
-      : activeProfile(state);
+    options.profileId !== undefined ? profileById(state, options.profileId) : initialProfile;
   const requestedGameId = requestedProfile?.gameId;
-  const compatible = useTargetProfile
-    ? !!requestedGameId &&
-      (targetGameId === SITE_ID ||
-        supportsDownload(
+  const compatible =
+    !!requestedGameId &&
+    (targetGameId === SITE_ID
+      ? options.profileId !== undefined || downloadGames.includes(requestedGameId)
+      : supportsDownload(
           state,
           downloadGames,
           requestedGameId,
           info?.source === "nexus" || nexusIds != null,
-        ))
-    : downloadGames.includes(requestedGameId);
+        ));
   const forcedGameId = compatible ? requestedGameId : targetGameId;
 
   if (
@@ -1081,7 +1154,6 @@ export async function onStartInstallDownload(
     return;
   }
   if (
-    useTargetProfile &&
     options.profileId !== undefined &&
     (!compatible || requestedProfile?.pendingRemove === true)
   ) {
@@ -1104,43 +1176,31 @@ export async function onStartInstallDownload(
     return Promise.resolve();
   }
 
-  const pathGameId = nexusMod ? archiveGameId : convertedGameId;
+  const pathGameId = nexusMod ? archiveGameId : archiveStorageGame(state, download);
   let storageGameId = pathGameId;
   let archiveDir = downloadPathForGame(state, pathGameId);
   let fullPath = path.join(archiveDir, download.localPath);
   // Keep the selected profile through the archive check and the install queue.
   const profileForDownload =
-    requestedGameId === forcedGameId
+    requestedGameId === forcedGameId || forcedGameId === SITE_ID
       ? requestedProfile
       : profileById(state, lastActiveProfileForGame(state, forcedGameId));
   const downloadProfileId =
-    nexusMod &&
     options.profileId === undefined &&
-    profileForDownload?.gameId === forcedGameId &&
-    !profileForDownload.pendingRemove
+    (profileForDownload?.gameId === forcedGameId || forcedGameId === SITE_ID) &&
+    profileForDownload !== undefined
       ? profileForDownload.id
       : undefined;
   const profileId = options.profileId ?? downloadProfileId;
+  const ownerGame = profileForDownload?.gameId;
+  const matchesDownload = captureDownloadIdentity(download);
+  let verifyArchive: (delayMs?: number) => Promise<void>;
 
   try {
-    // Small delay to ensure file handles are released and filesystem buffers are flushed
-    await new Promise((resolve) => setTimeout(resolve, 100));
-
-    const checkArchive = async () => {
-      const stats = await fs.statAsync(fullPath);
-      if (!stats.isFile() || stats.size === 0) {
-        throw new DataInvalid("The downloaded archive is empty or incomplete.");
-      }
-      // A domain and its internal game ID can each have a file with this name.
-      if (pathGameId !== targetGameId && download.fileMD5) {
-        const { md5sum } = await api.genMd5Hash(fullPath);
-        if (md5sum.toLowerCase() !== download.fileMD5.toLowerCase()) {
-          throw new DataInvalid("The archive does not match this download.");
-        }
-      }
-      return stats;
-    };
-    const stats = await checkArchive().catch(async (err) => {
+    verifyArchive = captureInstallArchive(api, fullPath, downloadId).verify;
+    try {
+      await verifyArchive(100);
+    } catch (err) {
       if (
         pathGameId === targetGameId ||
         (getErrorCode(err) !== "ENOENT" && !(err instanceof DataInvalid))
@@ -1154,17 +1214,12 @@ export async function onStartInstallDownload(
       storageGameId = targetGameId;
       archiveDir = downloadPathForGame(state, storageGameId);
       fullPath = path.join(archiveDir, download.localPath);
-      return checkArchive().catch((alternateError) => {
+      verifyArchive = captureInstallArchive(api, fullPath, downloadId).verify;
+      await verifyArchive().catch((alternateError) => {
         if (getErrorCode(alternateError) === "ENOENT") throw err;
         throw alternateError;
       });
-    });
-
-    log("debug", "Download file verified as accessible for installation", {
-      downloadId,
-      filePath: path.basename(fullPath),
-      fileSize: stats.size,
-    });
+    }
   } catch (accessError) {
     const message = `Download file not accessible for installation: ${getErrorMessageOrDefault(accessError)}`;
     log("warn", message, { downloadId, filePath: path.basename(fullPath) });
@@ -1189,28 +1244,16 @@ export async function onStartInstallDownload(
     return;
   }
 
-  const archiveIsCurrent = (current: IState) => {
-    const live = current.persistent.downloads.files[downloadId];
-    return (
-      live?.state === "finished" &&
-      live.localPath === download.localPath &&
-      live.startTime === download.startTime &&
-      live.modInfo?.nexus?.ids?.gameId === nexusIds?.gameId &&
-      live.modInfo?.nexus?.ids?.modId === nexusIds?.modId &&
-      live.modInfo?.nexus?.ids?.fileId === nexusIds?.fileId &&
-      live.fileMD5 === download.fileMD5 &&
-      live.size === download.size &&
-      _.isEqual(live.game, download.game) &&
-      downloadPathForGame(current, storageGameId) === archiveDir
-    );
-  };
+  const archiveIsCurrent = (current: IState) =>
+    matchesDownload(current.persistent.downloads.files[downloadId]) &&
+    downloadPathForGame(current, storageGameId) === archiveDir;
   const profileIsCurrent = (current: IState) => {
     if (profileId === undefined) return true;
     const profile = profileById(current, profileId);
-    return profile?.gameId === forcedGameId && profile.pendingRemove !== true;
+    return profile !== undefined && profile.gameId === ownerGame && profile.pendingRemove !== true;
   };
   const current = api.getState();
-  if (useTargetProfile && (!archiveIsCurrent(current) || !profileIsCurrent(current))) {
+  if (!archiveIsCurrent(current) || !profileIsCurrent(current)) {
     callback?.(new UserCanceled(), undefined);
     return;
   }
@@ -1255,27 +1298,31 @@ export async function onStartInstallDownload(
   const allowAutoDeploy = options.allowAutoEnable !== false;
   const { enable } = current.settings.automation;
   const gamePath = nexusMod ? discoveryByGame(current, forcedGameId)?.path : undefined;
-  const isCurrentAttempt = useTargetProfile
-    ? () => {
-        const live = api.getState();
-        return (
-          archiveIsCurrent(live) &&
-          profileIsCurrent(live) &&
-          (!nexusMod ||
-            (live.session.gameMode.disabled?.[forcedGameId] === undefined &&
-              knownGames(live).some((game) => game.id === forcedGameId) &&
-              discoveryByGame(live, forcedGameId)?.path === gamePath))
-        );
-      }
-    : undefined;
+  const isCurrentAttempt = () => {
+    const live = api.getState();
+    return (
+      archiveIsCurrent(live) &&
+      profileIsCurrent(live) &&
+      (!nexusMod ||
+        (live.session.gameMode.disabled?.[forcedGameId] === undefined &&
+          knownGames(live).some((game) => game.id === forcedGameId) &&
+          discoveryByGame(live, forcedGameId)?.path === gamePath))
+    );
+  };
   installManager.install(
     downloadId,
     fullPath,
     downloadGames,
     api,
-    { download, choices: options.choices, profileId: options.profileId, downloadProfileId },
+    {
+      download,
+      choices: options.choices,
+      profileId: options.profileId,
+      downloadProfileId,
+      allowAutoEnable: options.allowAutoEnable,
+    },
     true,
-    enable && allowAutoDeploy,
+    enable && allowAutoDeploy && profileId !== undefined,
     callback,
     forcedGameId,
     options.fileList,
@@ -1285,6 +1332,8 @@ export async function onStartInstallDownload(
     undefined,
     undefined,
     isCurrentAttempt,
+    undefined,
+    verifyArchive,
   );
   return;
 }

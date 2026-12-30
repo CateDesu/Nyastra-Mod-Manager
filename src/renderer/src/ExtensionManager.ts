@@ -52,10 +52,10 @@ import { recoverReplacements } from "./extensions/extension_manager/replacementR
 import type { IModReference, IModRepoId } from "./extensions/mod_management/types/IMod";
 import { IPCDownloadAdapter } from "./IPCDownloadAdapter";
 import { log } from "./logging";
+import { drainExtensionPersistors, ExtensionPersistence } from "./store/extensionPersistence";
 import type { SanityCheck } from "./store/reduxSanity";
 import { registerSanityCheck } from "./store/reduxSanity";
 import ReduxWatcher from "./store/ReduxWatcher";
-import { computeStateDiff } from "./store/stateDiff";
 import StyleManager from "./StyleManager";
 import type {
   ExtensionInit,
@@ -748,13 +748,7 @@ class ExtensionManager {
   private mPendingRemoves: string[] = [];
   private mPendingAdds: IExtensionState[] = [];
   // Extension-registered persistors for custom hives (e.g., loadOrder -> plugins.txt)
-  private mExtensionPersistors: {
-    [hive: string]: { persistor: IPersistor; debounce: number };
-  } = {};
-  // Previous state for extension persistor diff computation
-  private mPersistorPrevState: { [hive: string]: unknown } = {};
-  // Debounce timers for extension persistors
-  private mPersistorTimers: { [hive: string]: ReturnType<typeof setTimeout> } = {};
+  private mExtensionPersistors: Record<string, ExtensionPersistence> = {};
 
   /**
    * Create ExtensionManager.
@@ -1272,12 +1266,12 @@ class ExtensionManager {
     // Collect all persistor registrations from extensions
     this.apply("registerPersistor", (hive: string, persistor: IPersistor, debounce?: number) => {
       log("info", "Registering extension persistor", { hive });
-      this.mExtensionPersistors[hive] = {
+      this.mExtensionPersistors[hive] = new ExtensionPersistence(
+        hive,
         persistor,
-        debounce: debounce ?? 200,
-      };
-      // Initialize previous state for this hive
-      this.mPersistorPrevState[hive] = (store.getState() as IState)[hive as keyof IState];
+        store.getState()[hive as keyof IState],
+        debounce ?? 200,
+      );
 
       // Set up the reset callback - called when persistor loads data from file
       // This hydrates the Redux state from the persistor's data
@@ -1294,7 +1288,9 @@ class ExtensionManager {
 
       store.subscribe(() => {
         const newState = store.getState() as IState;
-        this.notifyExtensionPersistors(newState);
+        for (const [hive, queue] of Object.entries(this.mExtensionPersistors)) {
+          queue.update(newState[hive as keyof IState]);
+        }
       });
     }
   }
@@ -1344,7 +1340,7 @@ class ExtensionManager {
       } as any);
 
       // Update our tracked previous state to match what we just hydrated
-      this.mPersistorPrevState[hive] = hydrationData;
+      this.mExtensionPersistors[hive].reset(store.getState()[hive as keyof IState]);
 
       log("debug", "Extension persistor hydration complete", {
         hive,
@@ -1389,76 +1385,8 @@ class ExtensionManager {
     }
   }
 
-  /**
-   * Notify extension persistors of state changes.
-   * Computes diffs and calls setItem/removeItem on each persistor.
-   */
-  private notifyExtensionPersistors(newState: IState) {
-    for (const [hive, { persistor, debounce }] of Object.entries(this.mExtensionPersistors)) {
-      const newHive = newState[hive as keyof IState];
-
-      // Skip if hive hasn't changed from the last PERSISTED state
-      if (this.mPersistorPrevState[hive] === newHive) {
-        continue;
-      }
-
-      // Clear any pending timer for this hive
-      if (this.mPersistorTimers[hive] !== undefined) {
-        clearTimeout(this.mPersistorTimers[hive]);
-      }
-
-      // Schedule debounced persist - capture newHive but use stored prevState when running
-      // This ensures multiple rapid changes are accumulated into one diff
-      const capturedNewHive = newHive;
-      this.mPersistorTimers[hive] = setTimeout(() => {
-        const oldHive = this.mPersistorPrevState[hive];
-        this.persistHiveChanges(hive, persistor, oldHive, capturedNewHive);
-        // Update previous state AFTER successful persist
-        this.mPersistorPrevState[hive] = capturedNewHive;
-        delete this.mPersistorTimers[hive];
-      }, debounce);
-    }
-  }
-
-  /**
-   * Persist changes for a specific hive by computing diff and calling persistor methods.
-   */
-  private persistHiveChanges(
-    hive: string,
-    persistor: IPersistor,
-    oldHive: unknown,
-    newHive: unknown,
-  ) {
-    try {
-      const operations = computeStateDiff(oldHive, newHive);
-
-      for (const op of operations) {
-        if (op.type === "set") {
-          Promise.resolve(persistor.setItem(op.path, JSON.stringify(op.value))).catch(
-            (err: unknown) => {
-              log("error", "Extension persistor setItem failed", {
-                hive,
-                path: op.path.join("."),
-                error: getErrorMessageOrDefault(err),
-              });
-            },
-          );
-        } else {
-          Promise.resolve(persistor.removeItem(op.path)).catch((err: unknown) => {
-            log("error", "Extension persistor removeItem failed", {
-              hive,
-              path: op.path.join("."),
-              error: getErrorMessageOrDefault(err),
-            });
-          });
-        }
-      }
-    } catch (err) {
-      log("error", "Failed to compute extension persistor diff", {
-        hive,
-        error: getErrorMessageOrDefault(err),
-      });
-    }
+  public flushExtensionPersistors(finalize: () => Promise<void>): Promise<void> {
+    return drainExtensionPersistors(Object.values(this.mExtensionPersistors), finalize);
   }
 
   /**

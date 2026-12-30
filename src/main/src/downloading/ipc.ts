@@ -36,6 +36,7 @@ export function init(manager: DownloadManager): void {
   // with the callback before the network could. Give it a bit of extra time to avoid spurious failures.
   const timeout = 45_000;
 
+  let invalidationId = 0;
   const webContentsByDownloadId = new Map<string, WebContents>();
 
   betterIpcMain.handle("download:start", async (event, dest, collationId, downloadId) => {
@@ -96,7 +97,18 @@ export function init(manager: DownloadManager): void {
       resource,
     };
     const resolver = () => Promise.resolve(wireToResolvedResource(resource));
-    const handle = manager.resume(checkpoint, resolver, staticChunker());
+    const handle = manager.resume(checkpoint, resolver, staticChunker(), undefined, (keepPrefix) =>
+      betterIpcMain.callback(
+        "download:invalidate",
+        webContents,
+        0,
+        ++invalidationId,
+        wireCheckpoint.downloadId,
+        wireCheckpoint.dest,
+        keepPrefix,
+      ),
+    );
+
     webContentsByDownloadId.set(wireCheckpoint.downloadId, webContents);
     handle.promise.catch((err) =>
       log("error", "download failed", {

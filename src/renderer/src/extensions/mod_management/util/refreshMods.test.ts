@@ -1,3 +1,8 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import Bluebird from "bluebird";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // refreshMods reads the staging folder off disk. Drive it from an in-memory
@@ -51,8 +56,10 @@ vi.mock("../../../util/application", () => ({
 import { VortexError } from "@vortex/shared";
 
 import { makeApiHarness, makeDownload, makeMod } from "../../../test-utils/builders";
-import { removeMod } from "../actions/mods";
+import * as fs from "../../../util/fs";
 import type { IMod } from "../types/IMod";
+import { dropMissingMods } from "./dropMissingMods";
+import { InstallStaging } from "./InstallStaging";
 import refreshMods from "./refreshMods";
 
 const STAGING = "D:\\Vortex Mods\\skyrimse";
@@ -77,9 +84,7 @@ function run(knownMods: Record<string, IMod>, onDisk: string[] | undefined, down
     STAGING,
     knownMods,
     (mod: IMod) => harness.api.store.dispatch({ type: "ADD_MOD", payload: { gameId: GAME, mod } }),
-    (modNames: string[]) => {
-      modNames.forEach((name) => harness.api.store.dispatch(removeMod(GAME, name)));
-    },
+    (modIds) => dropMissingMods(harness.api, GAME, knownMods, modIds),
   ).then(() => harness);
 }
 
@@ -88,6 +93,92 @@ describe("refreshMods", () => {
     stagingEntries.clear();
     createdDirs.length = 0;
     quit.mockClear();
+  });
+
+  it("keeps a directory restored while the dialog was open", async () => {
+    const known = { stable: makeMod({ id: "stable", installationPath: "physical" }) };
+    stagingEntries.set(STAGING, ["other"]);
+    const h = makeApiHarness({ mods: { [GAME]: known } });
+    vi.spyOn(h.api, "showDialog").mockImplementation(() => {
+      stagingEntries.set(STAGING, ["other", "physical"]);
+      return Bluebird.resolve({ action: "Apply Changes", input: {} });
+    });
+    await refreshMods(h.api, GAME, STAGING, known, vi.fn(), (ids) =>
+      dropMissingMods(h.api, GAME, known, ids),
+    );
+    expect(h.getState().persistent.mods[GAME]).toEqual(known);
+  });
+
+  it("keeps the original record between replacement renames", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "nyastra-refresh-"));
+    const staging = new InstallStaging(root, "physical", true);
+    const known = { stable: makeMod({ id: "stable", installationPath: "physical" }) };
+    const h = makeApiHarness({ mods: { [GAME]: known } });
+    h.setNextDialog({ action: "Apply Changes", input: {} });
+    try {
+      mkdirSync(staging.destination);
+      await staging.prepare();
+      await expect(
+        staging.commit(() => {
+          if (!existsSync(staging.destination)) throw new Error("interrupted");
+        }),
+      ).rejects.toThrow("interrupted");
+      stagingEntries.set(root, ["other"]);
+      await refreshMods(h.api, GAME, root, known, vi.fn(), (ids) =>
+        dropMissingMods(h.api, GAME, known, ids),
+      );
+      expect(h.getState().persistent.mods[GAME]).toEqual(known);
+      await staging.rollback();
+      await staging.cleanup(false);
+      expect(existsSync(staging.destination)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("matches folders by installation path and removes missing records by ID", async () => {
+    const mods = {
+      stable: makeMod({
+        id: "stable",
+        installationPath: "physical",
+        archiveId: "archive",
+        attributes: { version: "2.0" },
+        rules: [{ type: "before", reference: { id: "other" } }],
+      }),
+      gone: makeMod({ id: "gone", installationPath: "missing" }),
+      installing: makeMod({ id: "installing", installationPath: "partial", state: "installing" }),
+    };
+    const h = await run(mods, ["physical", "partial.installing", "new"]);
+    expect(h.getState().persistent.mods[GAME]).toEqual({
+      stable: mods.stable,
+      installing: mods.installing,
+      new: expect.objectContaining({ id: "new", installationPath: "new" }),
+    });
+  });
+
+  it("does not prompt for a matching folder with a different ID", async () => {
+    const mods = { stable: makeMod({ id: "stable", installationPath: "physical" }) };
+    const h = await run(mods, ["physical"]);
+    expect(h.dialogCalls).toEqual([]);
+    expect(h.getState().persistent.mods[GAME]).toEqual(mods);
+  });
+
+  it("refuses a new directory that would overwrite another mod's ID", async () => {
+    const mods = { stable: makeMod({ id: "stable", installationPath: "physical" }) };
+    await expect(run(mods, ["stable", "physical"])).rejects.toThrow("existing mod ID");
+  });
+
+  it.each(["EACCES", "EIO", "ENOENT"])("aborts a partial scan on %s", async (code) => {
+    const known = { stable: makeMod({ id: "stable", installationPath: "physical" }) };
+    const h = makeApiHarness({ mods: { [GAME]: known } });
+    stagingEntries.set(STAGING, ["physical", "another"]);
+    const failure = Object.assign(new Error("unavailable"), { code });
+    vi.mocked(fs.statAsync).mockRejectedValueOnce(failure);
+    const modify = vi.fn();
+    await expect(refreshMods(h.api, GAME, STAGING, known, modify, modify)).rejects.toBe(failure);
+    expect(h.dialogCalls).toEqual([]);
+    expect(modify).not.toHaveBeenCalled();
+    expect(h.getState().persistent.mods[GAME]).toEqual(known);
   });
 
   it("rebinds a mod whose archive reference went stale", async () => {

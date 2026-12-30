@@ -54,6 +54,7 @@ export async function download<T>(
     abortSignal?: AbortSignal;
     chunkConcurrency?: number;
     checkpoint?: Checkpoint;
+    invalidateCheckpoint?: (keepPrefix: number) => Promise<void>;
     timeout?: TimeoutOptions;
     userAgent?: string;
   },
@@ -65,6 +66,13 @@ export async function download<T>(
   // Resuming opens the partial file with r+, which requires it to exist; drop the checkpoint when
   // that file is missing so the download starts fresh.
   let checkpoint = options?.checkpoint;
+  const invalidate = async (keepPrefix = 0) => {
+    if (checkpoint?.completedRanges.length) {
+      await options?.invalidateCheckpoint?.(keepPrefix);
+      options?.abortSignal?.throwIfAborted();
+    }
+    checkpoint = undefined;
+  };
   if (checkpoint !== undefined) {
     try {
       await access(dest);
@@ -72,7 +80,7 @@ export async function download<T>(
       // Only a missing file (ENOENT) invalidates the checkpoint; any other access error is left for
       // open() below to surface.
       if (getErrorCode(err) === "ENOENT") {
-        checkpoint = undefined;
+        await invalidate();
       }
     }
   }
@@ -141,7 +149,7 @@ export async function download<T>(
   }
 
   // A full response must replace the partial file when range resumption is unavailable.
-  if (!probe.acceptsRanges || !probe.size) checkpoint = undefined;
+  if (!probe.acceptsRanges || !probe.size) await invalidate();
 
   const chunks: Chunk[] =
     probe.acceptsRanges && probe.size
@@ -164,8 +172,10 @@ export async function download<T>(
     if (checkpoint) {
       const { size } = await handle.fd.stat();
       // A shortened partial no longer contains every completed range.
-      if (checkpoint.completedRanges.some((range) => range.end >= size)) {
-        checkpoint = undefined;
+      if (
+        checkpoint.completedRanges.some((range) => range.end >= Math.min(size, probe.size ?? size))
+      ) {
+        await invalidate();
         await handle.fd.truncate(0);
       }
     }
@@ -255,6 +265,9 @@ export async function download<T>(
         }
 
         checkpointPosition = currentEnd + 1;
+        if (completedRanges.some((range) => range.end >= checkpointPosition)) {
+          await invalidate(checkpointPosition);
+        }
       }
 
       const progress = options?.progressReporter?.init(probe.size);

@@ -258,7 +258,8 @@ export function fillNexusIdByMD5(
                   return api.emitAndAwait<"set-download-games">(
                     "set-download-games",
                     mod.archiveId,
-                    metadataGames(state, sourceGame, games),
+                    metadataGames(state, sourceGame, archive),
+                    true,
                   );
                 }
               }

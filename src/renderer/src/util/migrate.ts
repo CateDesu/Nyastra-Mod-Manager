@@ -4,6 +4,7 @@ import { copyFile, lstat, mkdir, readdir, rename, rmdir, stat, unlink } from "no
 import * as path from "path";
 
 import { getErrorCode } from "@vortex/shared";
+import type { AppInitMetadata } from "@vortex/shared/ipc";
 import PromiseBB from "bluebird";
 import type * as Redux from "redux";
 import { batch } from "redux-act";
@@ -21,13 +22,16 @@ import {
   setUserAPIKey,
   setUserInfo,
 } from "../actions";
+import { setApplicationVersion } from "../actions/app";
 import { clearDownloadCheckpoint, setDownloadCheckpoint } from "../actions/downloads";
 import {
   setCompatibleGames,
   setDownloadFilePath,
   setDownloadInterrupted,
+  setDownloadModInfo,
 } from "../extensions/download_management/actions/state";
 import { downloadPathForGame } from "../extensions/download_management/selectors";
+import { IMPORTED_ARCHIVE_GAME } from "../extensions/download_management/util/archiveOwnership";
 import getDownloadPath from "../extensions/download_management/util/getDownloadPath";
 import { knownGames } from "../extensions/gamemode_management/selectors";
 import type { IGameStored } from "../extensions/gamemode_management/types/IGameStored";
@@ -48,7 +52,7 @@ interface IMigration {
   maySkip: boolean;
   doQuery: boolean;
   description: string;
-  apply: (store: Redux.Store<IState>) => PromiseBB<void> | Promise<void>;
+  apply: (store: Redux.Store<IState>, importedProfile: boolean) => PromiseBB<void> | Promise<void>;
 }
 
 function selectDirectory(defaultPathPattern: string): PromiseBB<string> {
@@ -344,7 +348,10 @@ async function tryMoveAndLog(
 // install lookups key on the internal id. Rewrites `download.game` so the
 // preferred internal comes first, moves the file to the matching folder, and
 // sweeps any orphans left behind in domain-named directories.
-async function moveDomainFolders_2_1(store: Redux.Store<IState>): Promise<void> {
+async function moveDomainFolders_2_1(
+  store: Redux.Store<IState>,
+  importedProfile: boolean,
+): Promise<void> {
   const state = store.getState();
   const downloads = state.persistent.downloads?.files ?? {};
   const games = knownGames(state);
@@ -367,6 +374,16 @@ async function moveDomainFolders_2_1(store: Redux.Store<IState>): Promise<void> 
     if (candidates === undefined || candidates.length === 0) continue;
     const internal = candidates[0];
 
+    if (importedProfile) {
+      // The first game identifies the source folder. Keep the checkpoint there too.
+      store.dispatch(
+        batch([
+          setDownloadModInfo(dlId, IMPORTED_ARCHIVE_GAME, first),
+          setCompatibleGames(dlId, Array.from(new Set([...dl.game, ...candidates]))),
+        ]),
+      );
+      continue;
+    }
     const stateActions: Redux.AnyAction[] = [];
     if (dl.localPath) {
       const src = path.join(downloadPathForGame(state, first), dl.localPath);
@@ -410,6 +427,8 @@ async function moveDomainFolders_2_1(store: Redux.Store<IState>): Promise<void> 
     store.dispatch(batch(stateActions));
     rewroteDownloads += 1;
   }
+
+  if (importedProfile) return;
 
   // Finish copying shared sources and relative aliases before removing any entry.
   for (const src of removeSources) await unlink(src);
@@ -545,7 +564,8 @@ function queryMigration(migration: IMigration): PromiseBB<boolean> {
           return reject(new UserCanceled());
         }
         return resolve(buttons[result.response] === "Continue");
-      });
+      })
+      .catch(reject);
   });
 }
 
@@ -554,39 +574,61 @@ function queryContinue(err: Error): PromiseBB<void> {
     "error",
     "Migration failed",
     "A migration step failed. You should quit now and resolve the cause of the issue.\n" +
-      err.stack || err.message,
+      (err.stack || err.message),
     ["Ignore", "Quit"],
   ).then((selection) => (selection === "Ignore" ? PromiseBB.resolve() : PromiseBB.reject(err)));
 }
 
-function migrate(store: Redux.Store<IState>, oldVersion?: string): PromiseBB<void> {
+function migrate(
+  store: Redux.Store<IState>,
+  oldVersion?: string,
+  importedProfile = false,
+): PromiseBB<boolean> {
   const state = store.getState();
-  // Callers should pass the *prior* persisted appVersion: in v2.x renderer
-  // startup, `state.app.appVersion` is overwritten with the current version
-  // by `applyAppMetadata` before any migration code gets to run, which would
-  // make the semver filter below trivially false.
-  const effectiveOldVersion = oldVersion ?? state.app.appVersion ?? "0.0.0";
-  // Fresh profiles have no historical data to migrate.
-  if (effectiveOldVersion === "") return PromiseBB.resolve();
+  const effectiveOldVersion = oldVersion ?? state.app.appVersion ?? "";
+  if (!effectiveOldVersion) return PromiseBB.resolve(true);
   const alreadyApplied = state.app.migrations ?? [];
-
-  const neccessaryMigrations = migrations
+  let complete = true;
+  const pending = migrations
     .filter((mig) => semver.lt(effectiveOldVersion, mig.minVersion))
-    .filter((mig) => alreadyApplied.indexOf(mig.id) === -1);
-  return PromiseBB.each(neccessaryMigrations, (migration) =>
+    .filter((mig) => !alreadyApplied.includes(mig.id))
+    .filter(
+      (mig) =>
+        !importedProfile || !["move-downloads-0.16", "update-install-path-0.16"].includes(mig.id),
+    );
+  return PromiseBB.each(pending, (migration) =>
     queryMigration(migration)
-      .then((proceed: boolean) => (proceed ? migration.apply(store) : PromiseBB.resolve()))
+      .then((proceed: boolean) =>
+        proceed ? migration.apply(store, importedProfile) : PromiseBB.resolve(),
+      )
       .then(() => {
         store.dispatch(completeMigration(migration.id));
-        return PromiseBB.resolve();
       })
       .catch((err: Error) => {
-        if (err instanceof UserCanceled) {
-          throw err;
-        }
+        if (err instanceof UserCanceled) throw err;
+        if (!migration.maySkip) complete = false;
         return queryContinue(err);
       }),
-  ).then(() => {});
+  ).then(() => complete);
+}
+
+export async function migrateAtStartup(
+  store: Redux.Store<IState>,
+  metadata: AppInitMetadata,
+): Promise<boolean> {
+  try {
+    const complete = await migrate(
+      store,
+      store.getState().app.appVersion,
+      metadata.importedProfile,
+    );
+    if (complete && metadata.version) store.dispatch(setApplicationVersion(metadata.version));
+    return true;
+  } catch (error) {
+    log("error", "Stopping startup after migration failure", error);
+    await window.api.app.exit(0);
+    return false;
+  }
 }
 
 export default migrate;

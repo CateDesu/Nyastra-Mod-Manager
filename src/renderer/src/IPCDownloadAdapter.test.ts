@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 
 import type { WireDownloadCheckpoint } from "@vortex/shared/ipc";
@@ -10,10 +10,13 @@ import {
   finishDownload,
   pauseDownload,
 } from "./extensions/download_management/actions/state";
+import { downloadArchivePath } from "./extensions/download_management/util/archiveOwnership";
 import type { IGameStored } from "./extensions/gamemode_management/types/IGameStored";
 import { redownloadArchive } from "./extensions/mod_management/InstallManager";
 import { onModUpdate } from "./extensions/nexus_integration/eventHandlers";
 import { expandCompatibleGameIds, isResumableCheckpoint } from "./IPCDownloadAdapter";
+import { connectStartupStore } from "./store/hydration";
+import { makeDownload } from "./test-utils/builders";
 import { test } from "./test-utils/downloadAdapterTest";
 
 // getDownloadPath reads electron's userData dir via ApplicationData, which isn't initialized in the
@@ -257,6 +260,80 @@ describe("runtime restore", () => {
   });
 });
 
+test("import prepares source archives before stale recovery without claiming later downloads", async ({
+  makeDownloadAdapter,
+}) => {
+  const h = makeDownloadAdapter();
+  const domain = "skyrimspecialedition";
+  const internal = "skyrimse";
+  const root = h.getState().settings.downloads.path;
+  const source = path.join(root, domain);
+  const destination = path.join(root, internal);
+  await mkdir(source, { recursive: true });
+  await mkdir(destination, { recursive: true });
+  for (const name of ["stale.zip", "partial.zip"]) {
+    await writeFile(path.join(source, name), "source");
+    await writeFile(path.join(destination, name), "unrelated");
+  }
+  const checkpoint = {
+    downloadId: "partial",
+    resource: "https://example.com/partial.zip",
+    dest: path.join(source, "partial.zip"),
+    completedRanges: [{ start: 0, end: 3 }],
+    etag: "source-tag",
+  };
+  h.setState((state) => {
+    state.session.gameMode.known = [{ ...game(internal), details: { nexusPageId: domain } }];
+    state.persistent.downloads.files = {
+      stale: makeDownload({ id: "stale", state: "init", game: [domain], localPath: "stale.zip" }),
+      partial: makeDownload({
+        id: "partial",
+        state: "started",
+        game: [domain],
+        localPath: "partial.zip",
+      }),
+    };
+    state.persistent.downloads.checkpoints = { partial: checkpoint };
+  });
+  const boot = async () => {
+    let recovery: Promise<void>;
+    connectStartupStore(
+      {
+        setStore: () => {
+          recovery = h.adapter.hydrateFromState();
+        },
+      },
+      h.api.store,
+      { importedProfile: true, commandLine: {} },
+    );
+    await recovery!;
+  };
+  await boot();
+  const state = h.getState();
+  const { files, checkpoints } = state.persistent.downloads;
+  expect(h.resume).not.toHaveBeenCalled();
+  expect(h.start).not.toHaveBeenCalled();
+  expect(checkpoints.partial).toEqual(checkpoint);
+  for (const id of ["stale", "partial"]) {
+    expect(files[id].state).toBe("paused");
+    const name = id + ".zip";
+    expect(downloadArchivePath(state, files[id])).toBe(path.join(source, name));
+    expect(await readFile(path.join(source, name), "utf8")).toBe("source");
+    expect(await readFile(path.join(destination, name), "utf8")).toBe("unrelated");
+  }
+  const native = { ...checkpoint, downloadId: "native", dest: path.join(destination, "new.zip") };
+  h.setState((draft) => {
+    draft.persistent.downloads.files.native = makeDownload({
+      id: "native",
+      game: [internal],
+      localPath: "new.zip",
+    });
+    draft.persistent.downloads.checkpoints.native = native;
+  });
+  await boot();
+  expect(h.resume).toHaveBeenCalledExactlyOnceWith(native);
+});
+
 test("startup preserves native resume admission for an empty checkpoint", async ({
   makeDownloadAdapter,
 }) => {
@@ -400,3 +477,25 @@ for (const allowInstall of [false, undefined] as const) {
     },
   );
 }
+
+test("acknowledges invalidation only after persisting an empty checkpoint", async ({
+  makeDownloadAdapter,
+}) => {
+  const h = makeDownloadAdapter({ checkpoint: checkpoint([{ start: 0, end: 3 }]) });
+  let release!: () => void;
+  const commit = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const finalizeWrite = vi.fn(() => commit);
+  window.api.persist = { finalizeWrite } as never;
+  const invalidate = vi.mocked(window.api.downloader.onInvalidateCheckpoint).mock.calls[0][0];
+  const done = vi.fn();
+  const pending = invalidate(h.downloadId, "d", 0).then(done);
+  expect(h.getState().persistent.downloads.checkpoints[h.downloadId].completedRanges).toEqual([]);
+  expect(finalizeWrite).toHaveBeenCalledOnce();
+  await Promise.resolve();
+  expect(done).not.toHaveBeenCalled();
+  release();
+  await pending;
+  expect(done).toHaveBeenCalledOnce();
+});

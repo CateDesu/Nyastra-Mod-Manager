@@ -24,11 +24,13 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - name: Install Linux prerequisites
-        run: sudo apt-get update && sudo apt-get install -y build-essential python3-setuptools cmake liblz4-dev libfontconfig1-dev patchelf xdg-utils desktop-file-utils psmisc xvfb
+        run: sudo apt-get update && sudo apt-get install -y build-essential python3-setuptools cmake liblz4-dev libfontconfig1-dev libglib2.0-bin patchelf xdg-utils desktop-file-utils psmisc xvfb
       - uses: ./.github/actions/setup-pnpm
       - run: pnpm install --frozen-lockfile
       - name: Verify archive runtime and AppImage launcher
         run: node --test scripts/archive-runtime.test.mjs scripts/appimage-launcher.test.mjs scripts/build-merge.test.mjs scripts/smoke-linux.test.mjs
+      - name: Test Linux installation and profile import
+        run: node --test scripts/install-linux.test.mjs scripts/import-linux-profile.test.mjs scripts/flatpak-launcher.test.mjs
       - run: pnpm run verify
         env:
           NX_STREAM_OUTPUT: "true"
@@ -48,10 +50,15 @@ jobs:
           dpkg-deb -e dist/nyastra-*-linux-x64.deb "$control"
           for script in "$control"/postinst "$control"/postrm; do bash -n "$script"; done
           grep -Fq "/opt/Nyastra's Mod Manager/chrome-sandbox" "$control/postinst"
+          cmp scripts/deb-after-install.sh "$control/postinst"
+          cmp scripts/deb-after-remove.sh "$control/postrm"
+          node --test scripts/deb-maintainer.test.mjs
       - name: Prepare Electron sandbox on this disposable runner
         run: sudo chown root:root dist/linux-unpacked/chrome-sandbox && sudo chmod 4755 dist/linux-unpacked/chrome-sandbox
       - name: Check packaged startup
         run: xvfb-run -a node scripts/smoke-linux.mjs dist/linux-unpacked/nyastra-mod-manager
+      - name: Check packaged profile handoff
+        run: xvfb-run -a node scripts/smoke-linux-handoff.mjs dist/linux-unpacked/nyastra-mod-manager
       - name: Check packaged AppImage startup
         run: |
           version=$(node -p 'require("./src/main/package.json").version')

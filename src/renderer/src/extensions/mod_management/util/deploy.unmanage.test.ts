@@ -43,7 +43,7 @@ afterEach(() => {
   resetHarnessRegistries();
 });
 
-for (const outcome of ["success", "failure"] as const) {
+for (const outcome of ["success", "failure", "tool"] as const) {
   test(`Stop Managing awaits a busy native purge: ${outcome}`, async () => {
     await import("../index.js");
     expect(global.Promise).toBe(Bluebird);
@@ -268,6 +268,11 @@ for (const outcome of ["success", "failure"] as const) {
         await finalizeEntered.promise;
         const deleting = track(unmanage("skyrimse"));
         await purgeRequested.promise;
+        if (outcome === "tool") {
+          h.setState((s) => {
+            s.session.base = { ...s.session.base, toolsRunning: { tool: {} as never } };
+          });
+        }
         await Promise.race([secondPrepare.promise, queuedPurge.promise, deleting]);
       } finally {
         releaseFinalize.resolve();
@@ -295,6 +300,17 @@ for (const outcome of ["success", "failure"] as const) {
         undefined,
       ]);
       expect(manager.getActiveInstallationCount()).toBe(0);
+      if (outcome === "tool") {
+        expect(purgeCalls).toBe(0);
+        expect(removalEvents).toBe(0);
+        expect(h.getState().persistent.mods.skyrimse.SomeMod).toBeDefined();
+        expect(h.getState().persistent.profiles.p).toBeDefined();
+        expect(fs.existsSync(h.inGame("new.ini"))).toBe(true);
+        expect(h.errorNotifications).toEqual([
+          expect.objectContaining({ title: "Failed to stop managing game" }),
+        ]);
+        return;
+      }
       expect.soft(purgeCalls).toBe(1);
       expect.soft(order).toEqual(["deployment saved", "purge"]);
       const failed = outcome === "failure";

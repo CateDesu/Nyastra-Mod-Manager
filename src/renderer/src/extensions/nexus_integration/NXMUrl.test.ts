@@ -70,6 +70,12 @@ describe("NXMUrl", () => {
       expect(url.revisionNumber).toBe(-1);
     });
 
+    it("keeps slugs that start with digits distinct from legacy ids", () => {
+      const url = new NXMUrl("nxm://skyrim/collections/12abc/revisions/3");
+      expect(url.collectionSlug).toBe("12abc");
+      expect(url.revisionNumber).toBe(3);
+    });
+
     it("still parses the legacy numeric collection form", () => {
       const url = new NXMUrl("nxm://skyrimspecialedition/collections/12345/revisions/678");
       expect(url.collectionId).toBe(12345);
@@ -152,6 +158,20 @@ describe("NXMUrl", () => {
       expect(nxmUrlFromDownload(download)).toBe(
         "nxm://skyrimspecialedition/collections/abcdef/revisions/3",
       );
+    });
+
+    it("round trips a stored latest revision", () => {
+      const download = makeDownload({
+        modInfo: {
+          nexus: {
+            ids: { gameId: "skyrimspecialedition", collectionSlug: "abcdef", revisionNumber: -1 },
+          },
+        },
+      });
+      const url = nxmUrlFromDownload(download);
+      expect(url).toBe("nxm://skyrimspecialedition/collections/abcdef/revisions/latest");
+      expect(new NXMUrl(url!).revisionNumber).toBe(-1);
+      expect(buildNXMCollectionUrl("skyrimspecialedition", "abcdef", "-1")).toBe(url);
     });
 
     it("falls back to the meta domain when the nexus game id is missing", () => {

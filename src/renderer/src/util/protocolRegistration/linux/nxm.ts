@@ -85,7 +85,7 @@ function ensureLocalEntry(
         .join("")
     : "";
   const script = `#!/bin/sh
-unset LD_LIBRARY_PATH LD_PRELOAD APPIMAGE APPDIR
+unset LD_LIBRARY_PATH LD_PRELOAD APPIMAGE APPDIR ELECTRON_RUN_AS_NODE NODE_OPTIONS
 ${environment}case "\${1-}" in
   [nN][xX][mM]:*) set -- --download "$@" ;;
 esac

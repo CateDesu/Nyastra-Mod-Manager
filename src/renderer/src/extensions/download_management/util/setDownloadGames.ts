@@ -33,6 +33,7 @@ import {
   withArchiveMutation,
   type ManagedArchive,
 } from "./archiveOwnership";
+import { preserveImportedGame } from "./metadataScope";
 
 type TrackedArchive = ManagedArchive & { download: IDownload };
 const relocations = new WeakMap<IExtensionApi["store"], Map<string, TrackedArchive[]>>();
@@ -59,7 +60,7 @@ async function setDownloadGames(
   dlId: string,
   gameIds: string[],
   withAddInProgress: (fileName: string, cb: () => PromiseLike<void>) => PromiseLike<void>,
-  bypassProgressTracking: boolean = false,
+  fromMetadata: boolean = false,
 ) {
   gameIds = gameIds.filter((x) => truthy(x));
   if (gameIds.length === 0) return;
@@ -68,6 +69,7 @@ async function setDownloadGames(
       const state = api.getState();
       const download = state.persistent.downloads.files[dlId];
       if (download?.localPath === undefined) return;
+      if (fromMetadata) gameIds = preserveImportedGame(download, gameIds);
       const fromGameId = Array.isArray(download.game) ? download.game[0] : download.game;
       if (fromGameId === gameIds[0]) {
         api.store.dispatch(setCompatibleGames(dlId, gameIds));
@@ -130,7 +132,7 @@ async function setDownloadGames(
       }
     });
   try {
-    if (bypassProgressTracking) await moveOperation();
+    if (fromMetadata) await moveOperation();
     else {
       const fileName = api.getState().persistent.downloads.files[dlId]?.localPath;
       if (fileName !== undefined) await withAddInProgress(fileName, moveOperation);

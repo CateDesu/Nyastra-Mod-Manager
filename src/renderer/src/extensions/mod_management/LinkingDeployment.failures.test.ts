@@ -6,8 +6,9 @@ import { afterEach, expect, vi } from "vitest";
 
 import { test, type DeploymentMethodName } from "../../test-utils/deploymentTest";
 import * as fs from "../../util/fs";
-import { addDeploymentFailures } from "./actions/session";
+import { addDeploymentFailures, type IDeploymentFailure } from "./actions/session";
 import { BACKUP_TAG } from "./LinkingDeployment";
+import { reportDeploymentFailures } from "./util/deploymentFailures";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -52,7 +53,7 @@ for (const method of ["hardlink", "symlink", "move"] satisfies DeploymentMethodN
         h.dispatched.filter((action) => action.type === String(addDeploymentFailures)),
       ).toEqual([
         addDeploymentFailures("skyrimse", [
-          { source: "SomeMod", relPath: "config.ini", outputPath: target },
+          { source: "SomeMod", relPath: "config.ini", outputPath: target, errorCode: "EIO" },
         ]),
       ]);
 
@@ -219,3 +220,29 @@ test("deployment waits for directory cleanup before finishing or starting anothe
   expect(events[0]).toBe("cleanup finished");
   expect(nodeFs.existsSync(h.inGame("nested"))).toBe(false);
 });
+
+for (const mixed of [false, true]) {
+  test(`runtime EXDEV explains the staging filesystem with mixed failures: ${mixed}`, async ({
+    makeDeployment,
+  }) => {
+    const h = makeDeployment({ files: { "nested/file.ini": "mod", "other.ini": "other" } });
+    const link = fs.linkAsync;
+    vi.spyOn(fs, "linkAsync").mockImplementation((from, to) => {
+      const crossDevice = to === h.inGame("nested/file.ini");
+      if (!crossDevice && !mixed) return link(from, to);
+      const code = crossDevice ? "EXDEV" : "EACCES";
+      return PromiseBB.reject(Object.assign(new Error(code), { code }));
+    });
+    expect(await h.deploy()).toHaveLength(mixed ? 0 : 1);
+    const failure = h.dispatched.find((a) => a.type === String(addDeploymentFailures));
+    const files = (failure.payload as { failures: IDeploymentFailure[] }).failures;
+    expect(files.map((f) => f.errorCode).sort()).toEqual(mixed ? ["EACCES", "EXDEV"] : ["EXDEV"]);
+    const show = vi.spyOn(h.api, "showDialog");
+    reportDeploymentFailures(h.api, files);
+    h.notifications.at(-1).actions[0].action(vi.fn());
+    const message = show.mock.calls[0][2].bbcode;
+    expect(message).toMatch(/EXDEV.*staging folder.*same filesystem/);
+    expect(message).toContain("nested/file.ini[/url] EXDEV");
+    expect(message.includes("Another program")).toBe(mixed);
+  });
+}

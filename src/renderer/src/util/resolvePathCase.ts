@@ -2,9 +2,15 @@ import { readdirSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import * as path from "node:path";
 
-function matchSegment(entries: string[], segment: string, parent: string): string {
-  if (entries.includes(segment)) return segment;
-  const matches = entries.filter((entry) => entry.toLowerCase() === segment.toLowerCase());
+function matchSegment(
+  entries: string[],
+  segment: string,
+  parent: string,
+  requireUnique = false,
+): string {
+  if (!requireUnique && entries.includes(segment)) return segment;
+  const lower = segment.toLowerCase();
+  const matches = entries.filter((entry) => entry.toLowerCase() === lower);
   if (matches.length > 1) {
     throw Object.assign(new Error(`Ambiguous filename casing in ${parent}: ${segment}`), {
       code: "EEXIST",
@@ -22,6 +28,7 @@ export async function resolvePathCase(
   root: string,
   relative: string,
   cache?: Map<string, Promise<string[]>>,
+  requireUnique = false,
 ): Promise<string> {
   let current = root;
   for (const segment of relative.replace(/\\/g, "/").split("/").filter(Boolean)) {
@@ -34,7 +41,7 @@ export async function resolvePathCase(
       cache?.set(current, listing);
     }
     const entries = await listing;
-    const match = matchSegment(entries, segment, current);
+    const match = matchSegment(entries, segment, current, requireUnique);
     if (cache && !entries.includes(match)) entries.push(match);
     current = path.join(current, match);
   }

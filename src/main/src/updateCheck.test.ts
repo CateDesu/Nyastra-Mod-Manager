@@ -54,7 +54,7 @@ const release = (version: string, overrides = {}) => ({
   tag_name: `v${version}`,
   draft: false,
   prerelease: semverPreview(version),
-  assets: [{ name: `nyastra-${version}-linux-x64.zip`, state: "uploaded" }],
+  assets: [{ name: `nyastra-${version}-linux-x64.zip`, state: "uploaded", size: 42 }],
   ...overrides,
 });
 const semverPreview = (version: string) => version.split("+")[0]!.includes("-");
@@ -84,7 +84,7 @@ describe("packaged update checks over HTTP", () => {
   it("updates a legacy preview to v1.00 with the compatibility tag", async () => {
     payload = () => [
       release("2.9.0", {
-        assets: [{ name: "nyastra-1.00-linux-x64.zip", state: "uploaded" }],
+        assets: [{ name: "nyastra-1.00-linux-x64.zip", state: "uploaded", size: 42 }],
       }),
     ];
     expect(await createUpdateChecker(() => installation(), request)()).toMatchObject({
@@ -131,9 +131,13 @@ describe("packaged update checks over HTTP", () => {
   it("ignores drafts, other architectures, upstream assets and unfinished uploads", async () => {
     payload = () => [
       release("3.0.0", { draft: true }),
-      release("4.0.0", { assets: [{ name: "nyastra-4.0.0-linux-arm64.zip", state: "uploaded" }] }),
-      release("5.0.0", { assets: [{ name: "vortex-5.0.0.exe", state: "uploaded" }] }),
-      release("6.0.0", { assets: [{ name: "nyastra-6.0.0-linux-x64.zip", state: "new" }] }),
+      release("4.0.0", {
+        assets: [{ name: "nyastra-4.0.0-linux-arm64.zip", state: "uploaded", size: 42 }],
+      }),
+      release("5.0.0", { assets: [{ name: "vortex-5.0.0.exe", state: "uploaded", size: 42 }] }),
+      release("6.0.0", {
+        assets: [{ name: "nyastra-6.0.0-linux-x64.zip", state: "new", size: 42 }],
+      }),
       release("2.9.0-beta.2+linux.2"),
     ];
     expect(await createUpdateChecker(() => installation(), request)()).toMatchObject({
@@ -180,12 +184,25 @@ describe("packaged update checks over HTTP", () => {
     expect(await check()).toMatchObject({ status: "available", latest: "v3.1.0" });
   });
 
+  it.each([0, -1, undefined])("ignores a package with size %s", async (size) => {
+    payload = () => [
+      release("1.99"),
+      release("1.100", {
+        assets: [{ name: "nyastra-1.100-linux-x64.zip", state: "uploaded", size }],
+      }),
+    ];
+    expect(await createUpdateChecker(() => installation(true, "2.9.99"), request)()).toMatchObject({
+      status: "current",
+      latest: "v1.99",
+    });
+  });
+
   it.each(["zip", "AppImage", "deb"])(
     "recognizes an uploaded %s as a compatible release",
     async (ext) => {
       payload = () => [
         release("3.0.0", {
-          assets: [{ name: `nyastra-3.0.0-linux-x64.${ext}`, state: "uploaded" }],
+          assets: [{ name: `nyastra-3.0.0-linux-x64.${ext}`, state: "uploaded", size: 42 }],
         }),
       ];
       expect(await createUpdateChecker(() => installation(), request)()).toMatchObject({

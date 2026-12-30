@@ -177,7 +177,7 @@ catalog:
   lru-cache: 11.2.7
   markdown-ast: 0.2.1
   memoize-one: 5.2.1
-  minimatch: 11.0.10
+  minimatch: 11.0.30
   minimist: 1.2.8
   mixpanel-browser: 2.79.0
   modmeta-db: github:Nexus-Mods/modmeta-db#daa8935b6e38e255ec192c908adfce35d47c0336
@@ -302,7 +302,7 @@ overrides:
   "d3-interpolate@3>d3-color": 3.1.0
   # Keep fixed releases where transitive parents pin vulnerable versions.
   "@xmldom/xmldom@<0.8.15": 0.8.15
-  "axios@>=1 <1.20.0": 1.20.0
+  "axios@>=1 <1.23.0": 1.23.0
   "body-parser@>=1 <1.20.9": 1.20.9
   "brace-expansion@>=5 <5.0.12": 5.0.12
   "builder-util-runtime@>=9 <9.7.0": 9.7.0
@@ -318,11 +318,11 @@ overrides:
   "semver@>=6 <6.3.2": 6.3.2
   "semver@>=7 <7.8.6": 7.8.6
   "smol-toml@>=1 <1.8.1": 1.9.1
-  "tar@<8.0.4": 8.0.4
+  "tar@<8.2.3": 8.2.3
   "terser@>=5 <5.51.4": 5.51.4
   "tinypool@>=2 <2.1.2": 2.1.2
   "zod@>=4 <4.6.6": 4.6.6
-  "minimatch@<11.0.10": 11.0.10
+  "minimatch@<11.0.30": 11.0.30
   "glob@<14.0.7": 14.0.7
   "ws@>=8 <8.23.1": 8.23.1
   "@types/react": "18"
@@ -361,7 +361,7 @@ patchedDependencies:
   # Preserve callable CommonJS and callback APIs used by older dependencies.
   glob@14.0.7: patches/glob@14.0.7.patch
   # Preserve callable CommonJS imports used by older dependencies.
-  minimatch@11.0.10: patches/minimatch@11.0.10.patch
+  minimatch@11.0.30: patches/minimatch@11.0.30.patch
   # Keep header downloads compatible with tar 8.
   node-gyp@12.3.0: patches/node-gyp@12.3.0.patch
   nx@23.2.1: patches/nx@23.2.1.patch

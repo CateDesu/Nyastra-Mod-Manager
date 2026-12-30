@@ -24,6 +24,7 @@ import {
   resyncCollectionSessionRules,
 } from "../../../util/collectionSessionReconstruct";
 import { markCollectionMemberSkipped } from "../../../util/collectionSkip";
+import { UserCanceled } from "../../../util/CustomErrors";
 import Debouncer from "../../../util/Debouncer";
 import { getSafe, setSafe } from "../../../util/storeHelper";
 import { batchDispatch } from "../../../util/util";
@@ -343,22 +344,20 @@ class InstallDriver {
 
     api.events.on(
       "will-install-dependencies",
-      (profileId: string, modId: string, recommendations: boolean, onCancel: () => void) => {
+      (gameId: string, modId: string, recommendations: boolean, onCancel: () => void) => {
+        if (!recommendations || (this.mGameId !== undefined && gameId !== this.mGameId)) return;
         const state = api.getState();
-        const profile = this.profile || profileById(state, profileId);
-        const gameId = this.mGameId || profile?.gameId;
-        if (gameId === undefined) {
-          // how?
-          return;
-        }
-        const mods = state.persistent.mods[gameId];
-        if (this.mCollection === undefined && mods[modId]?.type === MOD_TYPE && recommendations) {
+        const session = getCollectionActiveSession(state);
+        if (session && session.gameId !== gameId) return;
+        const mods = state.persistent.mods[gameId] ?? {};
+        if (this.mCollection === undefined && mods[modId]?.type === MOD_TYPE) {
           // When installing optional mods, it's possible for the mCollection
           //  property to be undefined - we need to ensure that the driver is
           //  aware that it's installing mods that are part of the collection
           //  in order for us to apply any collection mod rules to the mods themselves
           //  upon successful installation.
           const collection = mods[modId];
+          this.mGameId = gameId;
           this.mLastCollection = this.mCollection = collection;
           this.mStep = "installing";
 
@@ -377,11 +376,36 @@ class InstallDriver {
 
         if (
           this.mCollection !== undefined &&
-          recommendations &&
           (this.mCollection.rules ?? []).find(isCollectionMod)
         ) {
           onCancel();
         }
+      },
+    );
+
+    api.events.on(
+      "collection-deployment-failed",
+      (gameId: string, modId: string, profileId: string, error: Error) => {
+        const session = getCollectionActiveSession(api.getState());
+        if (
+          !session ||
+          session.sessionId !== this.mCurrentSessionId ||
+          session.gameId !== gameId ||
+          session.collectionId !== modId ||
+          session.profileId !== profileId ||
+          this.mGameId !== gameId ||
+          this.mCollection?.id !== modId ||
+          this.mProfile?.id !== profileId
+        )
+          return;
+        this.onStop("paused", { pauseTrigger: "deployment-failed" });
+        this.triggerUpdate();
+        if (!(error instanceof UserCanceled))
+          api.showErrorNotification(
+            "Collection installation paused because deployment failed",
+            error,
+            { allowReport: false },
+          );
       },
     );
 
@@ -744,6 +768,23 @@ class InstallDriver {
       log("info", "did install dependencies", { gameId, modId });
     }
 
+    if (
+      recommendations &&
+      this.mProfile === undefined &&
+      this.mGameId === gameId &&
+      this.mCollection?.id === modId &&
+      generation === this.mStartGeneration
+    ) {
+      this.mProgressDebouncer.clear();
+      this.mApi.dismissNotification(INSTALLING_NOTIFICATION_ID + modId);
+      this.mCollection = undefined;
+      this.mGameId = undefined;
+      this.mInstalledMods = [];
+      this.setDependentMods([]);
+      this.mStep = "prepare";
+      this.triggerUpdate();
+    }
+
     if (ownsSession && this.mCollection !== undefined) {
       // update the stored collection because it might have been updated as part of the
       // dependency installation
@@ -874,9 +915,11 @@ class InstallDriver {
       // Ensure InstallManager cleans up its internal state (pending installs,
       // active installs, phase state) for this collection. This is idempotent —
       // if pauseCollection already emitted this event, the handler is a no-op.
-      this.mApi
-        .emitAndAwait("cancel-dependency-install", this.mCollection.id)
-        .catch(() => undefined);
+      if (context.pauseTrigger !== "deployment-failed") {
+        this.mApi
+          .emitAndAwait("cancel-dependency-install", this.mCollection.id, this.mGameId)
+          .catch(() => undefined);
+      }
     }
 
     // Finish tracking: "cancelled" is terminal, "paused" is resumable (emits its

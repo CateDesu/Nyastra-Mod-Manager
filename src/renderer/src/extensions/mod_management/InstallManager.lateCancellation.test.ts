@@ -98,6 +98,11 @@ async function fixture(recommended = false, nested = false) {
   if (nested) await new Zip().add(nestedArchive, [source]);
   await new Zip().add(archive, nested ? [source, nestedArchive] : [source]);
   const archiveBefore = fs.readFileSync(archive);
+  h.api.genMd5Hash = () =>
+    PromiseBB.resolve({
+      md5sum: "0123456789abcdef0123456789abcdef",
+      numBytes: archiveBefore.length,
+    });
   h.setState((state) => {
     state.persistent.downloads.files.archive = makeDownload({
       id: "archive",
@@ -378,7 +383,11 @@ for (const boundary of [
             h.track(
               (async () => {
                 await remove(...args);
-                if (args[0] === path.join(h.staging, "member.installing")) await hold();
+                if (
+                  path.basename(args[0]) === "archive.installing" &&
+                  path.dirname(path.dirname(args[0])) === h.staging
+                )
+                  await hold();
               })(),
             ),
           ),
@@ -598,13 +607,16 @@ for (const canceled of [false, true]) {
     const release = deferred();
     const reports = vi.spyOn(InstallContext.prototype, "reportError");
     h.installer.mockRejectedValue(new Error("installer failed before cancellation"));
-    h.api.genMd5Hash = vi.fn(() => {
-      entered.resolve();
-      return PromiseBB.resolve(release.promise).then(() => ({
-        md5sum: "0123456789abcdef0123456789abcdef",
-        numBytes: fs.statSync(h.archive).size,
-      }));
-    });
+    const verify = h.api.genMd5Hash;
+    h.api.genMd5Hash = vi
+      .fn(() => {
+        entered.resolve();
+        return PromiseBB.resolve(release.promise).then(() => ({
+          md5sum: "0123456789abcdef0123456789abcdef",
+          numBytes: fs.statSync(h.archive).size,
+        }));
+      })
+      .mockImplementationOnce(() => verify(h.archive));
     const attempt = h.start();
     try {
       await entered.promise;
@@ -614,7 +626,7 @@ for (const canceled of [false, true]) {
       if (!canceled) await h.cancel();
       await attempt;
       await h.drain();
-      expect(h.api.genMd5Hash).toHaveBeenCalledTimes(1);
+      expect(h.api.genMd5Hash).toHaveBeenCalledTimes(2);
       expect(h.installer).toHaveBeenCalledTimes(1);
       expect(h.callbacks).toHaveBeenCalledTimes(1);
       expect(h.callbacks.mock.calls[0][0]).toEqual(

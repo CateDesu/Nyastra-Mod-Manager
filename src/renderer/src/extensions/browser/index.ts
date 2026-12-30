@@ -1,5 +1,3 @@
-import * as url from "url";
-
 import { parseWebUrl } from "@vortex/shared";
 import PromiseBB from "bluebird";
 import { ipcRenderer } from "electron";
@@ -32,7 +30,9 @@ function subscribe(
 }
 
 function unsubscribeAll(subscriber: string) {
+  if (!subscriptions[subscriber]) return;
   delete subscriptions[subscriber];
+  ipcRenderer.send("browser-download:unsubscribe", subscriber);
 }
 
 function triggerEvent(subscriber: string, eventId: string, ...args: any): SubscriptionResult {
@@ -46,8 +46,6 @@ function triggerEvent(subscriber: string, eventId: string, ...args: any): Subscr
 
   return res;
 }
-
-let lastURL: string;
 
 function doBrowse(
   api: IExtensionApi,
@@ -67,8 +65,9 @@ function doBrowse(
   }
   navUrl = parsed.href;
   return new PromiseBB<string>((resolve, reject) => {
-    lastURL = navUrl;
+    let lastURL = navUrl;
     subscribe(subscriptionId, "close", (skip: boolean) => {
+      unsubscribeAll(subscriptionId);
       reject(new UserCanceled(skip));
       return "continue";
     });
@@ -76,8 +75,9 @@ function doBrowse(
       lastURL = newUrl;
       return "continue";
     });
-    subscribe(subscriptionId, "download-url", (download: string) => {
-      resolve(download);
+    subscribe(subscriptionId, "download-url", (download: string, includeReferer?: boolean) => {
+      unsubscribeAll(subscriptionId);
+      resolve(includeReferer ? download + "<" + lastURL : download);
       return "close";
     });
 
@@ -90,6 +90,7 @@ function doBrowse(
     }
     const t = api.translate;
     instructions += t("This window will close as soon as you click a valid download link");
+    ipcRenderer.send("browser-download:subscribe", subscriptionId);
     api.store.dispatch(showURL(navUrl, instructions, subscriptionId, skippable));
   })
     .catch((err) => {
@@ -111,7 +112,8 @@ function init(context: IExtensionContext): boolean {
   context.registerReducer(["session", "browser"], sessionReducer);
 
   const onNavigate = (navUrl: string) => {
-    lastURL = navUrl;
+    const { subscriber } = context.api.store.getState().session.browser;
+    if (subscriber !== undefined) triggerEvent(subscriber, "navigate", navUrl);
   };
 
   context.registerDialog("browser", BrowserView, () => ({
@@ -142,33 +144,35 @@ function init(context: IExtensionContext): boolean {
         dlUrl: string,
         fileName?: string,
         temporaryId?: string,
+        origin?: string,
       ) => {
+        const discard = () => {
+          if (temporaryId) ipcRenderer.send("browser-download:discard", temporaryId);
+        };
         try {
           const parsed = new URL(dlUrl);
           if (parsed.pathname === null) {
-            // invalid url, not touching this
-            return;
+            return discard();
           }
         } catch {
-          // invalid url, not touching this
-          return;
+          return discard();
         }
         if (dlUrl.startsWith("blob:")) {
-          if (fileName === undefined || temporaryId === undefined) return;
+          if (!fileName || temporaryId === undefined) return discard();
           dlUrl += `|${encodeURIComponent(fileName)}|${temporaryId}`;
-        }
-        if (lastURL !== undefined) {
-          dlUrl += "<" + lastURL;
         }
         const state: IState = context.api.store.getState();
         const { subscriber } = state.session.browser;
-        if (subscriber !== undefined) {
-          const res = triggerEvent(subscriber, "download-url", dlUrl);
+        if (origin !== undefined) {
+          if (origin !== subscriber || !subscriptions[origin]?.["download-url"]?.length) {
+            return discard();
+          }
+          const res = triggerEvent(origin, "download-url", dlUrl, true);
           if (res === "close") {
             context.api.store.dispatch(closeBrowser());
           }
         } else {
-          context.api.events.emit("start-download-url", dlUrl);
+          if (!context.api.events.emit("start-download-url", dlUrl)) discard();
         }
       },
     );

@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import type { Chunker, DownloadCheckpoint } from "@vortex/shared/download";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { DownloadManager } from "./manager";
 import { urlResolver } from "./resolver";
@@ -69,3 +69,48 @@ describe("checkpoint file contents", () => {
     }
   }
 });
+
+it.each(["missing", "short", "no ranges", "valid", "empty"])(
+  "requires durable invalidation before replacing %s checkpoint bytes",
+  async (kind) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "checkpoint-invalidate-"));
+    using route = server.route(serveFile({ body, acceptRanges: kind !== "no ranges" }));
+    const manager = new DownloadManager({ concurrency: 1 });
+    const dest = path.join(root, "partial");
+    const original = body.subarray(0, kind === "short" ? 2 : prefixSize);
+    try {
+      if (kind !== "missing") await writeFile(dest, original);
+      const invalidate = vi.fn().mockRejectedValue(new Error("save failed"));
+      const handle = manager.resume(
+        {
+          downloadId: "retry",
+          resource: route.url,
+          dest,
+          etag: undefined,
+          completedRanges: kind === "empty" ? [] : [{ start: 0, end: prefixSize - 1 }],
+        },
+        urlResolver,
+        (size) => [
+          { index: 0, range: { start: 0, end: prefixSize - 1 } },
+          { index: 1, range: { start: prefixSize, end: size - 1 } },
+        ],
+        undefined,
+        invalidate,
+      );
+      if (kind === "valid" || kind === "empty") {
+        await handle.promise;
+        expect(invalidate).not.toHaveBeenCalled();
+        expect(await readFile(dest)).toEqual(body);
+      } else {
+        await expect(handle.promise).rejects.toThrow("save failed");
+        expect(invalidate).toHaveBeenCalledExactlyOnceWith(0);
+        expect(route.requests.some((request) => request.method === "GET")).toBe(false);
+        if (kind === "missing")
+          await expect(readFile(dest)).rejects.toMatchObject({ code: "ENOENT" });
+        else expect(await readFile(dest)).toEqual(original);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

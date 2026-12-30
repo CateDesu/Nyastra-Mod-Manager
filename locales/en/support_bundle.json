@@ -1,15 +1,14 @@
 {
   "dialog": {
     "title": "Create support bundle",
-    "intro": "Vortex is packaging its log files, the current app state and any recent crash dumps into a single archive. No login details are included.",
-    "sendTo": "Send the archive to the Vortex team, with a short description of the problem, in the Vortex forums or on Discord:",
+    "intro": "Nyastra's Mod Manager is packaging logs, program state and recent crash dumps into an archive.",
+    "sendTo": "Review the archive for personal information before sharing it. Describe the problem in a GitHub issue and attach only files you want to make public.",
     "links": {
-      "forums": "Vortex support forum",
-      "discord": "Nexus Mods Discord"
+      "issues": "Nyastra's Mod Manager issue tracker"
     },
     "building": "Building support bundle...",
     "archiveReady": "Your support bundle is ready.",
-    "failed": "Vortex could not build the support bundle.",
+    "failed": "Nyastra's Mod Manager could not build the support bundle.",
     "buttons": {
       "open": "Show in folder",
       "cancel": "Cancel",

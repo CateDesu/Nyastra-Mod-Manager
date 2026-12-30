@@ -11,7 +11,7 @@ import getVortexPath from "../../../util/getVortexPath";
 import { log } from "../../../util/log";
 import { userInfo } from "../../../util/selectors";
 import { sanitizeFilename } from "../../../util/util";
-import { hasNonAscii, redactSensitiveText } from "./redact";
+import { hasNonAscii, redactNetworkLog, redactProgramLog, redactSensitiveText } from "./redact";
 
 export interface IPrepareSupportBundleOptions {
   /** 7-Zip progress, 0 to 100. */
@@ -53,12 +53,7 @@ export interface IBuildManifestParams {
   files: string[];
 }
 
-/**
- * Drops what the state export must not carry once it leaves the machine: the in-flight OAuth
- * state under `session.nexus`, and the account email under `persistent.nexus.userInfo`, since a
- * bundle may well end up attached to a public forum post. Shallow copies only: the state can
- * run to tens of MB and is about to be stringified anyway.
- */
+// Copy only the branches that contain launch arguments, OAuth state or email.
 function scrubState(state: IState): IState {
   let scrubbed = state;
 
@@ -66,6 +61,16 @@ function scrubState(state: IState): IState {
   if (sessionNexus !== undefined) {
     const { oauthPending: _oauthPending, loginId: _loginId, ...rest } = sessionNexus;
     scrubbed = { ...scrubbed, session: { ...state.session, nexus: rest } as IState["session"] };
+  }
+
+  const base = state.session.base;
+  if (base?.commandLine != null) {
+    const commandLine: typeof base.commandLine = {};
+    for (const key of ["disableGPU", "startMinimized", "inspector", "shared"] as const) {
+      const value = base.commandLine[key];
+      if (typeof value === "boolean") commandLine[key] = value;
+    }
+    scrubbed = { ...scrubbed, session: { ...scrubbed.session, base: { ...base, commandLine } } };
   }
 
   const persistentNexus = (state.persistent as { nexus?: { userInfo?: Record<string, unknown> } })
@@ -228,7 +233,10 @@ async function copyLogs(
       // Read, redact and write rather than copy: the logs are where usernames and signed
       // download links show up most. Ten MB of text per file is fine to hold in memory.
       const text: string = await fs.readFileAsync(path.join(userData, name), "utf8");
-      await fs.writeFileAsync(path.join(logsDir, name), redactSensitiveText(text));
+      await fs.writeFileAsync(
+        path.join(logsDir, name),
+        name === "network.log" ? redactNetworkLog(text) : redactProgramLog(text),
+      );
       copied.push(name);
     } catch (err) {
       // ENOENT means winston rotated the file out from under us between readdir and copy.

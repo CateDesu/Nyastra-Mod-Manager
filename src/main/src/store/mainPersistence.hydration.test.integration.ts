@@ -35,6 +35,7 @@ vi.mock("../logging", () => ({
   },
 }));
 vi.mock("../errorHandling", () => ({
+  retryPersistenceWrite: () => Promise.resolve(false),
   terminate: (error: Error) => {
     throw error;
   },
@@ -65,7 +66,7 @@ async function setup() {
   return { persist, ipc, root };
 }
 const event: TrustedEvent = { senderFrame: { url: "file:///app/index.html" } };
-it("hydration requested after a queued diff waits for its failure and returns original", async () => {
+it("hydration reports a queued write failure and recovers after retry", async () => {
   const { persist, ipc } = await setup();
   const entered = Promise.withResolvers<void>(),
     resume = Promise.withResolvers<void>();
@@ -94,9 +95,17 @@ it("hydration requested after a queued diff waits for its failure and returns or
     expect(settled).toBe(false);
   } finally {
     resume.resolve();
-    await ipc.finalizeWrite();
+    await expect(ipc.finalizeWrite()).rejects.toThrow("synthetic COMMIT rejection");
   }
-  expect((await hydration).data.settings.window.width).toBe(800);
+  expect(await hydration).toHaveProperty(
+    "error.message",
+    expect.stringContaining("synthetic COMMIT rejection"),
+  );
+  expect(await readPersistedValue("settings", ["window", "width"])).toBe(800);
+  await ipc.retryFailedWrites();
+  const recovered = await fixture.handles.get("persist:get-hydration")!(event);
+  expect(recovered.data.settings.window.width).toBe(1200);
+  expect(await readPersistedValue("settings", ["window", "width"])).toBe(1200);
 });
 
 it.each([
@@ -154,12 +163,16 @@ it.each([
     } finally {
       resumeEnumeration.resolve();
       resumeCommit.resolve();
-      await ipc.finalizeWrite();
+      if (rollback && !direct)
+        await expect(ipc.finalizeWrite()).rejects.toThrow("synthetic COMMIT rejection");
+      else await ipc.finalizeWrite();
       await later;
     }
     expect(await readPersistedValue("settings", ["window", "width"])).toBe(rollback ? 800 : 1200);
     const dbRoot = roots.at(-1)!;
-    await closeMainPersistence();
+    if (rollback && !direct)
+      await expect(closeMainPersistence()).rejects.toThrow("synthetic COMMIT rejection");
+    else await closeMainPersistence();
     const reopened = await open(dbRoot);
     expect(await reopened.readStateValue(["settings", "window", "width"])).toBe(
       rollback ? 800 : 1200,
