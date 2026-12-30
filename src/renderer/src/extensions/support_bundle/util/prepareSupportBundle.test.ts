@@ -45,7 +45,9 @@ interface IStagedBundle {
   staging: string;
   logs: string[];
   /** Contents of the staged `vortex.log`, when there is one. */
+  networkLog: string | undefined;
   vortexLog: string | undefined;
+  rotatedLog: string | undefined;
   dumps: string[];
   state: Record<string, any>;
   manifest: Record<string, any>;
@@ -58,6 +60,12 @@ async function snapshotStaging(entries: string[]): Promise<IStagedBundle> {
   return {
     staging,
     logs,
+    networkLog: logs.includes("network.log")
+      ? await readFile(path.join(staging, "logs", "network.log"), "utf8")
+      : undefined,
+    rotatedLog: logs.includes("vortex1.log")
+      ? await readFile(path.join(staging, "logs", "vortex1.log"), "utf8")
+      : undefined,
     vortexLog: logs.includes("vortex.log")
       ? await readFile(path.join(staging, "logs", "vortex.log"), "utf8")
       : undefined,
@@ -277,6 +285,67 @@ describe("prepareSupportBundle", () => {
     );
     // the placeholder stands in for the name; the rest of the export is untouched
     expect(staged!.state.persistent.nexus.userInfo.name).toBe("Ada Lovelace");
+  });
+
+  it("omits structured launch credentials and historical positional SDK keys", async () => {
+    const state = makeState();
+    const commandLine = {
+      startMinimized: true,
+      disableGPU: false,
+      inspector: "sentinel-bad-type",
+      epicAuthLogin: "sentinel-login",
+      epicAuthPassword: "sentinel-password",
+      download: "nxm://oauth/callback?code=sentinel-code",
+      set: [{ key: "account", value: "sentinel-set" }],
+      unknown: "sentinel-unknown",
+    };
+    Object.assign(state.session.base, { commandLine });
+    const timestamp = "2026-09-15T07:19:31.257Z";
+    await writeFile(
+      path.join(paths.root, "vortex.log"),
+      [
+        CURRENT_LOG.trimEnd(),
+        timestamp +
+          ' [INFO] [MAIN] Parameters "/bin/program -AUTH_PASSWORD=sentinel-primary --set sentinel-extra"',
+        timestamp +
+          ' [DEBG] [MAIN] getting arguments from second instance ["/bin/program","--set","sentinel-secondary"]',
+        timestamp + ' [INFO] [MAIN] Parameters "/bin/program --set sentinel-raw"',
+      ].join("\n"),
+    );
+    await writeFile(
+      path.join(paths.root, "vortex1.log"),
+      [
+        timestamp +
+          " [DEBG] [RENDERER] received app init metadata from main " +
+          JSON.stringify({ commandLine }),
+        timestamp +
+          ' [DEBG] [RENDERER] received app init metadata from main {"unknown":"sentinel-init"}',
+        timestamp + ' [DEBG] [MAIN] launching --epic-auth-password "sentinel-spaced secret"',
+        timestamp + " [DEBG] [MAIN] launching -AUTH_PASSWORD=sentinel-native",
+        timestamp + ' [DEBG] [MAIN] options {"epicAuthPassword":"sentinel-structured"}',
+        timestamp + " [INFO] [MAIN] persistence setup complete",
+      ].join("\n"),
+    );
+    await writeFile(
+      path.join(paths.root, "network.log"),
+      [
+        "success - (123) getDownloadURLs (11, 22, sentinel-temp-key, 999, domain) from caller",
+        "failed - (456) getDownloadURLs (11, 22, sentinel-failed, 999, domain) from caller: echoed sentinel-failed",
+        "success - (567) getCollectionGraph (query\nsentinel-multiline) from caller",
+        "success - (789) setOAuthCredentials (sentinel-oauth) from caller",
+      ].join("\n"),
+    );
+    await prepareSupportBundle(makeStore(state));
+    expect(staged!.vortexLog).toContain("starting download");
+    expect(staged!.rotatedLog).toContain("persistence setup complete");
+    expect(staged!.networkLog).toContain("getDownloadURLs (REDACTED)");
+    expect(staged!.state.session.base.commandLine).toEqual({
+      startMinimized: true,
+      disableGPU: false,
+    });
+    expect(JSON.stringify(staged)).not.toContain("sentinel-");
+    expect(state.session.base.commandLine).toBe(commandLine);
+    expect(commandLine.epicAuthPassword).toBe("sentinel-password");
   });
 
   it("adds only the newest three crash dumps, wherever Crashpad put them", async () => {

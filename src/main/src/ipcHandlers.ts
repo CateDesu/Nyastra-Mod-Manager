@@ -212,7 +212,11 @@ export function init(fs: FileSystem) {
   );
 
   betterIpcMain.handle("app:exit", (_event, exitCode) => {
-    app.exit(exitCode);
+    if (exitCode) {
+      app.exit(exitCode);
+      return;
+    }
+    for (const window of BrowserWindow.getAllWindows()) window.close();
   });
 
   // Flush synchronously because the renderer may exit immediately.
@@ -247,7 +251,9 @@ export function init(fs: FileSystem) {
   });
 
   betterIpcMain.on("app:relaunch", (_event, args) => {
-    relaunch(args);
+    void relaunch(args).catch((error) => {
+      dialog.showErrorBox("Could not restart", String(error));
+    });
   });
 
   betterIpcMain.handle("app:getName", () => {

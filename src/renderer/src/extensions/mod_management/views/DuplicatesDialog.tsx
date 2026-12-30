@@ -4,11 +4,11 @@ import { useTranslation } from "react-i18next";
 import { useSelector } from "react-redux";
 
 import { Modal } from "../../../controls/api";
-import { renderModName } from "../../../util/api";
 import { activeGameId } from "../../../util/selectors";
 
 export interface IDuplicatesMap {
-  duplicates: { [modName: string]: string[] };
+  gameId: string;
+  duplicates: Array<{ name: string; ids: string[] }>;
   preselected: string[];
 }
 
@@ -19,8 +19,9 @@ export interface IRemoveDuplicateMap {
 interface IBaseProps {
   visible: boolean;
   onHide: () => void;
-  onGetDuplicates: () => IDuplicatesMap;
-  onRemoveMods: (remove: IRemoveDuplicateMap) => void;
+  onDismiss: () => void;
+  onGetDuplicates: () => IDuplicatesMap | undefined;
+  onRemoveMods: (gameId: string, remove: IRemoveDuplicateMap) => void;
   openDuplicateLocation: (modId: string) => void;
   getModInfo: (gameMode: string, modId: string) => string;
 }
@@ -30,42 +31,50 @@ export default function DuplicatesDialog(props: IBaseProps) {
     props;
   const [t] = useTranslation();
   const gameMode = useSelector(activeGameId);
-  const [checked, setChecked] = React.useState([]);
-  const [duplicates, setDuplicates] = React.useState({});
-  const onSetChecked = React.useCallback(
-    (modId: string) => {
-      const newState = checked.includes(modId)
-        ? checked.filter((id) => id !== modId)
-        : [].concat(checked, modId);
-      setChecked(newState);
-    },
-    [checked, setChecked],
-  );
+  const [checked, setChecked] = React.useState<string[]>([]);
+  const [data, setData] = React.useState<IDuplicatesMap>();
+  const duplicates = data && data.gameId === gameMode ? data.duplicates : [];
+  const onSetChecked = (modId: string) =>
+    setChecked((ids) => (ids.includes(modId) ? ids.filter((id) => id !== modId) : [...ids, modId]));
 
-  const removeMods = React.useCallback(() => {
-    const removeMap = checked.reduce((accum, iter) => {
-      const modName = Object.keys(duplicates).find((id) => duplicates[id]?.includes(iter));
-      if (modName === undefined) {
-        return accum;
-      }
-      accum[iter] = duplicates[modName].find((id) => !checked.includes(id));
-      return accum;
-    }, {});
-    onRemoveMods(removeMap);
+  const submitted = React.useRef(false);
+  const dismiss = () => {
+    if (!submitted.current) props.onDismiss();
+    submitted.current = true;
     onHide();
-  }, [checked, duplicates, onHide, onRemoveMods]);
+  };
+  React.useEffect(() => {
+    if (!visible) return;
+    submitted.current = false;
+    return () => {
+      if (!submitted.current) props.onDismiss();
+    };
+  }, [visible]);
+
+  const canRemove =
+    checked.length > 0 &&
+    duplicates.length > 0 &&
+    duplicates.every(({ ids }) => ids.some((id) => !checked.includes(id)));
+  const removeMods = () => {
+    if (!canRemove) return;
+    const removeMap: IRemoveDuplicateMap = Object.create(null);
+    for (const { ids } of duplicates) {
+      const survivor = ids.find((id) => !checked.includes(id));
+      if (survivor === undefined) return;
+      for (const id of ids) {
+        if (checked.includes(id)) removeMap[id] = survivor;
+      }
+    }
+    submitted.current = true;
+    onRemoveMods(gameMode, removeMap);
+    onHide();
+  };
 
   React.useEffect(() => {
-    const duplicateData = onGetDuplicates();
-    if (duplicateData !== undefined) {
-      setDuplicates(duplicateData.duplicates);
-      setChecked(duplicateData.preselected);
-    }
-    return () => {
-      setDuplicates({});
-      setChecked([]);
-    };
-  }, [gameMode]);
+    const duplicateData = visible ? onGetDuplicates() : undefined;
+    setData(duplicateData);
+    setChecked(duplicateData?.preselected ?? []);
+  }, [gameMode, visible]);
 
   const getInfo = React.useCallback(
     (modId) => {
@@ -74,12 +83,12 @@ export default function DuplicatesDialog(props: IBaseProps) {
     [getModInfo, gameMode],
   );
 
-  const renderDuplicates = Object.keys(duplicates).map((name, idx) => {
+  const renderDuplicates = duplicates.map(({ name, ids }, idx) => {
     return (
       <DuplicateSegment
         key={name + idx}
         checked={checked}
-        entries={duplicates[name]}
+        entries={ids}
         modName={name}
         onSetCheckbox={onSetChecked}
         getModInfo={getInfo}
@@ -96,7 +105,7 @@ export default function DuplicatesDialog(props: IBaseProps) {
   );
 
   return (
-    <Modal show={visible} onHide={onHide}>
+    <Modal show={visible} onHide={dismiss}>
       <Modal.Header>
         <Modal.Title>{t("Choose Duplicates")}</Modal.Title>
       </Modal.Header>
@@ -105,8 +114,10 @@ export default function DuplicatesDialog(props: IBaseProps) {
         {renderDuplicates}
       </Modal.Body>
       <Modal.Footer>
-        <Button onClick={onHide}>{t("Cancel")}</Button>
-        <Button onClick={removeMods}>{t("Remove Duplicates")}</Button>
+        <Button onClick={dismiss}>{t("Cancel")}</Button>
+        <Button disabled={!canRemove} onClick={removeMods}>
+          {t("Remove Duplicates")}
+        </Button>
       </Modal.Footer>
     </Modal>
   );

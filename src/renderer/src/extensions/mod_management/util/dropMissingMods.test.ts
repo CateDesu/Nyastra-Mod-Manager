@@ -80,3 +80,25 @@ describe("dropMissingMods", () => {
     expect(harness.getState().persistent.mods[GAME]).toEqual({});
   });
 });
+
+it("does not drop a record reassigned or being installed while the dialog was open", () => {
+  const known = {
+    changed: makeMod({ id: "changed", installationPath: "before" }),
+    installing: makeMod({ id: "installing", installationPath: "same" }),
+  };
+  const live = {
+    changed: { ...known.changed, installationPath: "after" },
+    installing: { ...known.installing, state: "installing" as const },
+  };
+  const h = makeApiHarness({ mods: { [GAME]: live } });
+  dropMissingMods(h.api, GAME, known, ["changed", "installing"]);
+  expect(h.getState().persistent.mods[GAME]).toEqual(live);
+});
+
+it("preserves updated metadata at an unchanged path", () => {
+  const before = makeMod({ id: "same", installationPath: "same" });
+  const changed = { ...before, attributes: { version: "new" } };
+  const h = makeApiHarness({ mods: { [GAME]: { same: changed } } });
+  dropMissingMods(h.api, GAME, { same: before }, ["same"]);
+  expect(h.getState().persistent.mods[GAME].same).toEqual(changed);
+});

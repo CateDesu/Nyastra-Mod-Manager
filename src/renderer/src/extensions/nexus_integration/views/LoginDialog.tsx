@@ -20,7 +20,6 @@ import { Button, IconButton } from "../../../controls/TooltipControls";
 import { UserCanceled } from "../../../util/CustomErrors";
 import { log } from "../../../util/log";
 import opn from "../../../util/opn";
-import { setUserAPIKey } from "../actions/account";
 import { setLoginId, setOauthPending } from "../actions/session";
 import { NEXUS_BASE_URL, OAUTH_CLIENT_ID } from "../constants";
 import type { IValidateKeyData } from "../types/IValidateKeyData";
@@ -32,6 +31,7 @@ export interface IBaseProps extends WithTranslation {
   visible: boolean;
   onReceiveCode: (code: string, state?: string) => Promise<void>;
   onHide: () => void;
+  onSetAPIKey: (key: string) => void;
   onCancelLogin: () => void;
 }
 
@@ -43,7 +43,6 @@ interface IConnectedProps {
 }
 
 interface IActionProps {
-  onSetAPIKey: (APIKey: string) => void;
   onShowLoginError: (message: string) => void;
   onResetLoginId: () => void;
   onResetOauthPending: () => void;
@@ -444,7 +443,6 @@ function mapStateToProps(state: any): IConnectedProps {
 
 function mapDispatchToProps(dispatch: ThunkDispatch<any, null, Redux.Action>): IActionProps {
   return {
-    onSetAPIKey: (APIKey: string) => dispatch(setUserAPIKey(APIKey)),
     onShowLoginError: (message: string) =>
       dispatch(showDialog("error", "Error", { message }, [{ label: "Close" }])),
     onResetLoginId: () => dispatch(setLoginId(undefined)),

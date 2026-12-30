@@ -321,3 +321,20 @@ describe("fault tolerance", () => {
     expect(values).toContain(1);
   });
 });
+
+it("retains a batch when main rejects synchronous queue admission", () => {
+  vi.useFakeTimers();
+  const sendDiffSync = vi.fn().mockImplementationOnce(() => {
+    throw new Error("queue unavailable");
+  });
+  const middleware = createPersistDiffMiddleware(() => ({ sendDiff: vi.fn(), sendDiffSync }));
+  const store = createStore(reducer, applyMiddleware(middleware));
+  store.dispatch({ type: "INIT" });
+  store.dispatch({ type: "SET_PERSISTENT", payload: { value: "pending" } });
+  expect(flushPendingDiffsSync).toThrow("queue unavailable");
+  flushPendingDiffsSync();
+  expect(sendDiffSync.mock.calls[1]).toEqual([
+    "persistent",
+    [{ type: "set", path: ["value"], value: "pending" }],
+  ]);
+});

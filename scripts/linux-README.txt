@@ -1,8 +1,8 @@
 Nyastra's Mod Manager for Linux
 
-Testing preview v1.09.
+Testing preview v1.10.
 Independent GPL-3.0 fork of Nexus-Mods/Vortex, maintained by CateDesu.
-Source: https://github.com/CateDesu/Nyastra-Mod-Manager/tree/v2.9.9
+Source: https://github.com/CateDesu/Nyastra-Mod-Manager/tree/v2.9.10
 Support: https://github.com/CateDesu/Nyastra-Mod-Manager/issues
 
 Extract the ZIP and run ./install.sh. Open Nyastra's Mod Manager from the menu

@@ -26,7 +26,7 @@ import type {
   IUnavailableReason,
 } from "./types/IDeploymentMethod";
 import type BlacklistSet from "./util/BlacklistSet";
-import { isWindowsGame } from "./util/deploymentNormalize";
+import { deployedFilePath, isWindowsGame } from "./util/deploymentNormalize";
 
 export interface IDeployment {
   [relPath: string]: IDeployedFile;
@@ -207,12 +207,13 @@ abstract class LinkingActivator implements IDeploymentMethod {
     const dirTags = directoryCleaning === "tag";
 
     const failures: IDeploymentFailure[] = [];
-    const recordFailure = (file: IDeployedFile | undefined) => {
+    const recordFailure = (file: IDeployedFile | undefined, err: unknown) => {
       if (file === undefined) return;
       failures.push({
         source: file.source,
         relPath: file.relPath,
         outputPath: path.join(dataPath, file.target || "", file.relPath),
+        errorCode: getErrorCode(err) ?? undefined,
       });
     };
 
@@ -221,7 +222,7 @@ abstract class LinkingActivator implements IDeploymentMethod {
         link: file?.relPath,
         error: getErrorMessageOrDefault(err),
       });
-      recordFailure(file);
+      recordFailure(file, err);
     };
 
     return (
@@ -235,7 +236,7 @@ abstract class LinkingActivator implements IDeploymentMethod {
               link: file?.relPath,
               error: getErrorMessageOrDefault(err),
             });
-            recordFailure(file);
+            recordFailure(file, err);
           }),
         50,
       )
@@ -268,7 +269,7 @@ abstract class LinkingActivator implements IDeploymentMethod {
                   if (getErrorCode(err) !== "ENOENT") {
                     // if the source file doesn't exist it must have been deleted
                     // in the mean time. That's not really our problem.
-                    recordFailure(context.newDeployment[key]);
+                    recordFailure(context.newDeployment[key], err);
                   }
                 })
                 .then(() => progress()),
@@ -288,7 +289,7 @@ abstract class LinkingActivator implements IDeploymentMethod {
                     error: getErrorMessageOrDefault(err),
                   });
                   if (getErrorCode(err) !== "ENOENT") {
-                    recordFailure(context.newDeployment[key]);
+                    recordFailure(context.newDeployment[key], err);
                   }
                 })
                 .then(() => progress()),
@@ -466,15 +467,20 @@ abstract class LinkingActivator implements IDeploymentMethod {
     return input;
   }
 
-  public isDeployed(installPath: string, dataPath: string, file: IDeployedFile): Promise<boolean> {
-    const fullPath = path.join(dataPath, file.target || "", file.relPath);
-
-    return Promise.resolve(
-      fs
-        .statAsync(fullPath)
-        .then(() => true)
-        .catch(() => false),
-    );
+  public async isDeployed(
+    installPath: string,
+    dataPath: string,
+    file: IDeployedFile,
+    gameId = activeGameId(this.mApi.store.getState()),
+  ): Promise<boolean> {
+    const fullPath = await deployedFilePath(dataPath, file, this.isWindowsGame(gameId));
+    try {
+      await fs.lstatAsync(fullPath);
+      return true;
+    } catch (err) {
+      if (getErrorCode(err) === "ENOENT") return false;
+      throw err;
+    }
   }
 
   public externalChanges(
@@ -490,12 +496,7 @@ abstract class LinkingActivator implements IDeploymentMethod {
     return mapWithConcurrency(
       activation ?? [],
       async (fileEntry) => {
-        const relative = (
-          truthy(fileEntry.target) ? [fileEntry.target, fileEntry.relPath] : [fileEntry.relPath]
-        ).join(path.sep);
-        const fileDataPath = insensitive
-          ? await resolvePathCase(dataPath, relative, cache)
-          : path.join(dataPath, relative);
+        const fileDataPath = await deployedFilePath(dataPath, fileEntry, insensitive, cache);
         const fileModPath = [installPath, fileEntry.source, fileEntry.relPath].join(path.sep);
         let sourceDeleted: boolean = false;
         let destDeleted: boolean = false;
@@ -739,13 +740,12 @@ abstract class LinkingActivator implements IDeploymentMethod {
     if (this.mContext.previousDeployment[key] === undefined) {
       return Promise.reject(new Error(`failed to remove "${key}"`));
     }
-    const relative = path.join(
-      this.mContext.previousDeployment[key].target || "",
-      this.mContext.previousDeployment[key].relPath,
+    const outputPath = await deployedFilePath(
+      dataPath,
+      this.mContext.previousDeployment[key],
+      this.mCaseInsensitive,
+      this.mCaseCache,
     );
-    const outputPath = this.mCaseInsensitive
-      ? await resolvePathCase(dataPath, relative, this.mCaseCache)
-      : path.join(dataPath, relative);
     const sourcePath = path.join(
       installationPath,
       this.mContext.previousDeployment[key].source,
@@ -764,7 +764,7 @@ abstract class LinkingActivator implements IDeploymentMethod {
       )
       .then(() =>
         restoreBackup
-          ? moveFileNoReplace(outputPath + BACKUP_TAG, outputPath).catch((err: unknown) => {
+          ? this.restoreOriginal(outputPath).catch((err: unknown) => {
               if (getErrorCode(err) !== "ENOENT") throw err;
             })
           : Promise.resolve(),
@@ -786,6 +786,18 @@ abstract class LinkingActivator implements IDeploymentMethod {
       });
   }
 
+  private async restoreOriginal(output: string): Promise<void> {
+    const backup = this.mCaseInsensitive
+      ? await resolvePathCase(
+          path.dirname(output),
+          path.basename(output) + BACKUP_TAG,
+          undefined,
+          true,
+        )
+      : output + BACKUP_TAG;
+    await moveFileNoReplace(backup, backup.slice(0, -BACKUP_TAG.length));
+  }
+
   private async deployFile(
     key: string,
     installPathStr: string,
@@ -798,15 +810,12 @@ abstract class LinkingActivator implements IDeploymentMethod {
       this.mContext.newDeployment[key].source,
       this.mContext.newDeployment[key].relPath,
     ].join(path.sep);
-    const relative = [
-      this.mContext.newDeployment[key].target || null,
-      this.mContext.newDeployment[key].relPath,
-    ]
-      .filter((i) => i !== null)
-      .join(path.sep);
-    const fullOutputPath = this.mCaseInsensitive
-      ? await resolvePathCase(dataPath, relative, this.mCaseCache)
-      : path.join(dataPath, relative);
+    const fullOutputPath = await deployedFilePath(
+      dataPath,
+      this.mContext.newDeployment[key],
+      this.mCaseInsensitive,
+      this.mCaseCache,
+    );
 
     const backupProm: Promise<void> = replace
       ? Promise.resolve()
@@ -829,16 +838,14 @@ abstract class LinkingActivator implements IDeploymentMethod {
       .then(() =>
         Promise.resolve(this.linkFile(fullOutputPath, fullPath, dirTags)).catch(async (err) => {
           // A failed link must not leave the original game file missing.
-          await moveFileNoReplace(fullOutputPath + BACKUP_TAG, fullOutputPath).catch(
-            (restoreError: unknown) => {
-              if (getErrorCode(restoreError) !== "ENOENT") {
-                log("warn", "failed to restore backup after deployment failure", {
-                  path: fullOutputPath,
-                  error: getErrorMessageOrDefault(restoreError),
-                });
-              }
-            },
-          );
+          await this.restoreOriginal(fullOutputPath).catch((restoreError: unknown) => {
+            if (getErrorCode(restoreError) !== "ENOENT") {
+              log("warn", "failed to restore backup after deployment failure", {
+                path: fullOutputPath,
+                error: getErrorMessageOrDefault(restoreError),
+              });
+            }
+          });
           throw err;
         }),
       )

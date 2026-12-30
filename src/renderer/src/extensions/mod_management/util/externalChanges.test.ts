@@ -140,13 +140,29 @@ describe("dealWithExternalChanges", () => {
     expect(showExternalChangesCalls).toHaveLength(0);
   });
 
+  it("shows edits when another game owns the collection", async () => {
+    const { api, activator } = makeApi({
+      externalChanges: [makeRefchange("Textures", "a.dds")],
+      activeSession: { gameId: "other", state: "installing" },
+    });
+    await dealWithExternalChanges(
+      api,
+      activator,
+      "test-profile",
+      FAKE_STAGING,
+      FAKE_MOD_PATHS,
+      FAKE_LAST_DEPLOYMENT,
+    );
+    expect(showExternalChangesCalls).toHaveLength(1);
+  });
+
   it("auto-resolves every change during a collection install", async () => {
     const { api, activator } = makeApi({
       externalChanges: [
         makeRefchange("some-mod-A", "Data/a.bsa"),
         makeRefchange("some-mod-B", "Data/b.bsa"),
       ],
-      activeSession: { collectionSlug: "fake-collection", state: "installing" },
+      activeSession: { gameId: "skyrimse", collectionSlug: "fake-collection", state: "installing" },
     });
 
     await dealWithExternalChanges(
@@ -223,10 +239,13 @@ describe("dealWithExternalChanges", () => {
 
     // Install A completes BEFORE the deployment cycle starts.
     installManager.markRecentInstall(modA, gameId);
+    installManager.markRecentRemoval(modB, "other");
+    expect(installManager.consumeRecentChanges("unrelated")).toEqual(new Set());
 
     // Deployment cycle begins: snapshot recentChanges.
-    const snapshot = installManager.consumeRecentChanges();
+    const snapshot = installManager.consumeRecentChanges(gameId);
     expect(snapshot).toEqual(new Set([modA]));
+    expect(installManager.consumeRecentChanges("other")).toEqual(new Set([modB]));
 
     // Install B completes WHILE the deployment cycle is in flight, after
     // the snapshot has been taken. Its path goes into the next batch.
@@ -256,6 +275,6 @@ describe("dealWithExternalChanges", () => {
     expect(surfaced?.[0].source).toBe(modB);
 
     // The next deployment cycle would pick up B.
-    expect(installManager.consumeRecentChanges()).toEqual(new Set([modB]));
+    expect(installManager.consumeRecentChanges(gameId)).toEqual(new Set([modB]));
   });
 });

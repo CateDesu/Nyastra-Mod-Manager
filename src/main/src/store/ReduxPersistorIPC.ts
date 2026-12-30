@@ -2,7 +2,7 @@ import { unknownToError } from "@vortex/shared";
 import type { DiffOperation, Serializable } from "@vortex/shared/ipc";
 import type { IPersistor, PersistorKey } from "@vortex/shared/state";
 
-import { terminate } from "../errorHandling";
+import { retryPersistenceWrite } from "../errorHandling";
 import { log } from "../logging";
 import type LevelPersist from "./LevelPersist";
 import type QueryInvalidator from "./QueryInvalidator";
@@ -31,6 +31,8 @@ export type PersistorFactory = (hive: string) => IPersistor | undefined;
 class ReduxPersistorIPC {
   private mPersistors: { [hive: string]: IPersistor } = {};
   private mUpdateQueue: Promise<void> = Promise.resolve();
+  private mPending: Array<() => Promise<void>> = [];
+  private mWriteFailure?: Error;
   private mPersistorFactory: PersistorFactory | undefined;
   #mLevelPersist: LevelPersist | undefined;
   #mInvalidator: QueryInvalidator | undefined;
@@ -46,8 +48,21 @@ class ReduxPersistorIPC {
     this.mPersistorFactory = factory;
   }
 
-  public finalizeWrite(): Promise<void> {
-    return this.mUpdateQueue;
+  public async finalizeWrite(): Promise<void> {
+    let current: Promise<void>;
+    do {
+      current = this.mUpdateQueue;
+      await current;
+    } while (current !== this.mUpdateQueue);
+    if (this.mWriteFailure) throw this.mWriteFailure;
+  }
+
+  public retryFailedWrites(): Promise<void> {
+    if (this.mWriteFailure) {
+      this.mWriteFailure = undefined;
+      this.scheduleWrites();
+    }
+    return this.finalizeWrite();
   }
 
   /** Register a persistor and return its hydration data. */
@@ -70,15 +85,7 @@ class ReduxPersistorIPC {
     const result: { [hive: string]: Serializable } = {};
 
     for (const [hive, persistor] of Object.entries(this.mPersistors)) {
-      try {
-        result[hive] = await this.loadHydrationData(hive, persistor);
-      } catch (err) {
-        log("error", "Failed to load hydration data for hive", {
-          hive,
-          error: err,
-        });
-        result[hive] = {};
-      }
+      result[hive] = await this.loadHydrationData(hive, persistor);
     }
 
     return result;
@@ -103,16 +110,29 @@ class ReduxPersistorIPC {
       return;
     }
 
-    this.mUpdateQueue = this.mUpdateQueue
-      .then(() => this.processOperations(hive, persistor, operations))
-      .catch((unknownError) => {
-        // Recover so later diffs still run.
-        const err = unknownToError(unknownError);
-        log("error", "Failed to process persistence operations", {
-          hive,
-          error: err.message,
-        });
-      });
+    this.mPending.push(() => this.processOperations(persistor, operations));
+    if (this.mPending.length === 1) this.scheduleWrites();
+  }
+
+  private scheduleWrites(): void {
+    this.mUpdateQueue = this.mUpdateQueue.then(async () => {
+      while (this.mPending.length > 0) {
+        try {
+          await this.mPending[0]!();
+          this.mPending.shift();
+        } catch (error) {
+          const failure = unknownToError(error);
+          log("error", "Failed to save application state", { error: failure.message });
+          try {
+            if (await retryPersistenceWrite(failure)) continue;
+          } catch (dialogError) {
+            log("error", "Could not ask to retry saving", dialogError);
+          }
+          this.mWriteFailure = failure;
+          return;
+        }
+      }
+    });
   }
 
   // Limit SQL parameters and the work lost when a batch fails.
@@ -120,7 +140,6 @@ class ReduxPersistorIPC {
 
   /** Coalesce only consecutive operations to preserve set/remove ordering. */
   private async processOperations(
-    hive: string,
     persistor: IPersistor,
     operations: DiffOperation[],
   ): Promise<void> {
@@ -128,38 +147,12 @@ class ReduxPersistorIPC {
     const invalidator = this.#mInvalidator;
     const useTransaction = levelPersist !== undefined;
 
-    try {
-      const write = async () => {
-        await this.applyOperationsInRuns(persistor, operations);
-        return useTransaction ? levelPersist.getDirtyTables() : [];
-      };
-      const dirtyTables = useTransaction
-        ? await levelPersist.withTransaction(write)
-        : await write();
-      if (useTransaction && dirtyTables.length > 0) invalidator?.notifyDirtyTables(dirtyTables);
-    } catch (unknownError) {
-      const err = unknownToError(unknownError);
-
-      // Handle disk full error (covers LevelDB and DuckDB/OS-level patterns)
-      const diskFullPattern =
-        /IO error: .*Append: cannot write|no space left on device|disk full|not enough space/i;
-      if (
-        diskFullPattern.test(err.message) ||
-        (err.stack !== undefined && diskFullPattern.test(err.stack))
-      ) {
-        terminate(
-          new Error(
-            "There is not enough space on the disk. Vortex needs to quit now to " +
-              "ensure you're not losing further work. Please free up some space, " +
-              "then restart Vortex.",
-          ),
-        );
-        // Retry on user ignore
-        return this.processOperations(hive, persistor, operations);
-      } else {
-        terminate(new Error(`Failed to store application state: ${err.message}`));
-      }
-    }
+    const write = async () => {
+      await this.applyOperationsInRuns(persistor, operations);
+      return useTransaction ? levelPersist.getDirtyTables() : [];
+    };
+    const dirtyTables = useTransaction ? await levelPersist.withTransaction(write) : await write();
+    if (useTransaction && dirtyTables.length > 0) invalidator?.notifyDirtyTables(dirtyTables);
   }
 
   private async applyOperationsInRuns(

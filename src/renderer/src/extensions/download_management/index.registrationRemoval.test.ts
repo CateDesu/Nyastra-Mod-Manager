@@ -10,6 +10,7 @@ import { IPCDownloadAdapter } from "../../IPCDownloadAdapter";
 import { makeApiHarness, makeDownload, makeProfile } from "../../test-utils/builders";
 import type { IExtensionContext } from "../../types/IExtensionContext";
 import * as fs from "../../util/fs";
+import { prepareImportedDownloads, setCompatibleGames, setDownloadFilePath } from "./actions/state";
 import init from "./index";
 
 vi.mock("./views/DownloadView", () => ({ default: () => null }));
@@ -91,6 +92,81 @@ function setup(previous: boolean) {
   h.setNextDialog({ action: "Replace", input: {} });
   return { ...h, old };
 }
+
+it("repairs the live imported archive after its notification was created", async () => {
+  const h = setup(true);
+  const repair = h.notifications
+    .flatMap((note) => note.actions ?? [])
+    .find((action) => action.title === "Repair");
+  expect(repair).toBeDefined();
+  const domain = "skyrimspecialedition";
+  const source = path.join(root, domain, "renamed.zip");
+  await mkdir(path.dirname(source));
+  await writeFile(source, "imported");
+  await writeFile(path.join(root, GAME, "archive.zip"), "unrelated");
+  h.api.store.dispatch(setCompatibleGames("old", [domain, "skyrimse"]));
+  h.api.store.dispatch(setDownloadFilePath("old", "renamed.zip"));
+  h.api.store.dispatch(prepareImportedDownloads());
+  const compute = vi.fn(async (_algorithm, file) => ({
+    hash: await readFile(file, "utf8"),
+    numBytes: 8,
+  }));
+  window.api.hash = { compute } as never;
+  const hashed = deferred<void>();
+  h.api.onStateChange(["persistent", "downloads", "files", "old", "fileMD5"], () =>
+    hashed.resolve(),
+  );
+  repair!.action(vi.fn());
+  await hashed.promise;
+  expect(h.getState().persistent.downloads.files.old.fileMD5).toBe("imported");
+  expect(compute).toHaveBeenCalledExactlyOnceWith("md5", source);
+});
+
+it("keeps the source folder when metadata assigns additional games to an imported archive", async () => {
+  const h = setup(true);
+  const source = path.join(root, GAME, "archive.zip");
+  await writeFile(source, "imported");
+  const partial = path.join(root, GAME, "unfinished.part");
+  await writeFile(partial, "partial");
+  h.setState((state) => {
+    state.persistent.downloads.files.partial = makeDownload({
+      id: "partial",
+      game: [GAME],
+      localPath: "unfinished.part",
+      state: "started",
+    });
+  });
+  h.api.store.dispatch(prepareImportedDownloads());
+  await h.emitAndAwait("set-download-games", "old", ["extra"], true);
+  expect(h.getState().persistent.downloads.files.old.game).toEqual([GAME, "extra"]);
+  expect(await readFile(source, "utf8")).toBe("imported");
+  expect(await readdir(root)).toEqual([GAME]);
+  await new Promise<void>((resolve, reject) => {
+    h.api.events.emit("refresh-downloads", GAME, (err) => (err ? reject(err) : resolve()));
+  });
+  const files = h.getState().persistent.downloads.files;
+  expect(Object.keys(files).sort()).toEqual(["old", "partial"]);
+  expect(files.partial.state).toBe("paused");
+  expect(await readFile(partial, "utf8")).toBe("partial");
+});
+
+it("preserves unregistered split volumes and directories when refreshing an imported folder", async () => {
+  const h = setup(true);
+  const dir = path.join(root, GAME);
+  await writeFile(path.join(dir, "archive.7z.001"), "first");
+  await writeFile(path.join(dir, "archive.7z.002"), "second");
+  await mkdir(path.join(dir, "notes"));
+  await writeFile(path.join(dir, "notes", "keep.txt"), "keep");
+  h.api.store.dispatch(setDownloadFilePath("old", "archive.7z.001"));
+  h.api.store.dispatch(prepareImportedDownloads());
+  await new Promise<void>((resolve, reject) => {
+    h.api.events.emit("refresh-downloads", GAME, (err) => (err ? reject(err) : resolve()));
+  });
+  expect(Object.keys(h.getState().persistent.downloads.files)).toEqual(["old"]);
+  expect(await readFile(path.join(dir, "archive.7z.001"), "utf8")).toBe("first");
+  expect(await readFile(path.join(dir, "archive.7z.002"), "utf8")).toBe("second");
+  expect(await readFile(path.join(dir, "notes", "keep.txt"), "utf8")).toBe("keep");
+});
 
 function registration(h: ReturnType<typeof setup>) {
   const entered = deferred<string>();
@@ -279,4 +355,38 @@ it("retains the backup and reports its path if removed-row rollback cannot resto
   expect(error).toBeInstanceOf(AggregateError);
   expect(error.message).toContain(backup);
   expect(error.errors[1]).toMatchObject({ code: "EACCES" });
+});
+
+it("Install All keeps the importing profile and rejects a reused download row", async () => {
+  const { source } = await archives("file", false);
+  const h = setup(false);
+  const pending = registration(h);
+  const run = startImport(h, source);
+  const install = vi.fn();
+  h.api.events.on("start-install-download", install);
+  h.setState((state) => {
+    state.persistent.profiles.second = makeProfile({ id: "second", gameId: GAME });
+    state.settings.profiles.activeProfileId = "second";
+  });
+  const id = await pending.entered.promise;
+  pending.gate.resolve(undefined);
+  await Promise.all(pending.work);
+  expect(await run.promise).toEqual([id]);
+  const button = h.notifications
+    .find((n) => n.title === "File imported")
+    .actions.find((a) => a.title === "Install All");
+  h.setState((state) => {
+    state.persistent.downloads.files[id].fileMD5 = "added";
+  });
+  button.action(vi.fn());
+  expect(install).toHaveBeenCalledExactlyOnceWith(
+    id,
+    { profileId: "profile" },
+    expect.any(Function),
+  );
+  h.setState((state) => {
+    state.persistent.downloads.files[id].fileTime++;
+  });
+  button.action(vi.fn());
+  expect(install).toHaveBeenCalledTimes(1);
 });

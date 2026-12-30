@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { formatProgramVersion } from "@vortex/shared";
@@ -46,22 +46,19 @@ const electronExecutable = "electron";
 // command line passed in is valid, we should be able to reconstruct it.
 function electronIsShitArgumentSort(argv: string[]): string[] {
   const firstArgumentIdx = argv.findIndex((arg, idx) => idx > 1 && !arg.startsWith("-"));
-  const switches = argv.slice(1, firstArgumentIdx - 1);
+  if (firstArgumentIdx < 0) return argv;
+
+  // Packaged launches already have the program path after the dummy executable.
+  const reordered = argv[1]?.startsWith("-");
+  const start = reordered ? 1 : 2;
+  const switches = argv.slice(start, firstArgumentIdx);
   const args = argv.slice(firstArgumentIdx);
+  const res = argv.slice(0, start);
   let nextArg = 0;
-
-  const executable = argv[0];
-  if (!executable) return [];
-
-  const res = [executable];
-  if (executable.includes(electronExecutable)) {
-    // did I say we have no positional arguments? Well, electron does...
-    const next = args[nextArg];
-    if (next) res.push(next);
-    nextArg++;
-  }
+  if (reordered) res.push(args[nextArg++]!);
 
   switches.forEach((sw) => {
+    if (sw === "--") return;
     res.push(sw);
     const argCount = ARG_COUNTS[sw] || 0;
     res.push(...args.slice(nextArg, nextArg + argCount));
@@ -126,8 +123,40 @@ const SKIP_ARGS: Record<string, number> = {
 // Capture the caller's directory before main changes to the runtime folder.
 const launchDirectory = process.cwd();
 
+function canonicalStoragePath(filename: string): string {
+  let parent = filename;
+  for (;;) {
+    try {
+      return path.join(realpathSync.native(parent), path.relative(parent, filename));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === path.dirname(parent))
+        throw error;
+      parent = path.dirname(parent);
+    }
+  }
+}
+
 export function resolveUserData(value: string): string {
-  return path.resolve(launchDirectory, value);
+  const directory = path.resolve(launchDirectory, value);
+  if (process.platform === "linux") {
+    const runtimes = [path.join(getVortexPath("localAppData"), "nyastra-mod-manager/app")];
+    if (app.isPackaged) runtimes.push(getVortexPath("application"));
+    const canonical = canonicalStoragePath(directory);
+    for (const runtime of runtimes) {
+      const root = canonicalStoragePath(runtime);
+      if (
+        directory === runtime ||
+        directory.startsWith(runtime + path.sep) ||
+        canonical === root ||
+        canonical.startsWith(root + path.sep)
+      ) {
+        throw new Error(
+          "Choose a --user-data directory outside the program runtime. Updates replace this directory.",
+        );
+      }
+    }
+  }
+  return directory;
 }
 
 export function filterArgs(input: string[], resolveStorage = false): string[] {
@@ -172,10 +201,17 @@ export function filterArgs(input: string[], resolveStorage = false): string[] {
   return result;
 }
 
-function assign(input: string, prev: ISetItem[]): ISetItem[] | undefined {
-  const [key, value] = input.split("=");
-  if (key && value) return (prev ?? []).concat([{ key, value }]);
-  return undefined;
+function assign(input: string, prev: ISetItem[]): ISetItem[] {
+  const index = input.indexOf("=");
+  if (index <= 0) throw new Error("Expected --set path=value");
+  const key = input.slice(0, index);
+  const value = input.slice(index + 1);
+  try {
+    JSON.parse(value);
+  } catch {
+    throw new Error("Expected a JSON value for --set " + key);
+  }
+  return (prev ?? []).concat([{ key, value }]);
 }
 
 function collect(value: string, prev: string[]): string[] {
@@ -309,8 +345,16 @@ export function parseCommandline(argv: string[], electronIsShitHack: boolean): I
   };
 }
 
-export function relaunch(args?: string[]) {
-  app.relaunch({ args: [...filterArgs(process.argv, true), ...(args || [])] });
+let relaunchDrain: (() => Promise<void>) | undefined;
+
+export function setRelaunchDrain(drain?: () => Promise<void>) {
+  relaunchDrain = drain;
+}
+
+export async function relaunch(args?: string[]) {
+  const nextArgs = [...filterArgs(process.argv, true), ...(args || [])];
+  if (relaunchDrain) await relaunchDrain();
+  app.relaunch({ args: nextArgs });
   // Close windows rather than calling app.quit() directly: Application's
   // window-all-closed handler performs the async finalize / waitForRendererExit
   // / DuckDB shutdown sequence and calls app.quit() itself at the end.

@@ -62,12 +62,10 @@ import {
 import { MainContext } from "../../views/MainWindow";
 import type { ICategoryDictionary } from "../category_management/types/ICategoryDictionary";
 import type { IDownload } from "../download_management/types/IDownload";
-import { SITE_ID } from "../gamemode_management/constants";
 import type { IGameStored } from "../gamemode_management/types/IGameStored";
 import { getGame } from "../gamemode_management/util/getGame";
 import type { IMod, IModRepoId } from "../mod_management/types/IMod";
 import { isDownloadIdValid, isIdValid } from "../mod_management/util/modUpdateState";
-import { setNewestVersion } from "./actions/persistent";
 import { setAssociatedWithNXMURLs } from "./actions/settings";
 import {
   genCollectionIdAttribute,
@@ -110,6 +108,7 @@ import {
   processErrorMessage,
   requestLogin,
   retrieveNexusGames,
+  submitPersonalKey,
   updateKey,
   updateToken,
 } from "./util";
@@ -352,14 +351,12 @@ const requestLog = {
       .writeFileAsync(requestLog.logPath, reqs.join("\n") + "\n", { flag: "a" })
       .then(() => null);
   }, 500),
-  log(prop: string, args: any[], caller: string) {
-    this.requests.push(`success - (${Date.now()}) ${prop} (${args.join(", ")}) from ${caller}`);
+  log(prop: string, caller: string) {
+    this.requests.push(`success - (${Date.now()}) ${prop} () from ${caller}`);
     this.debouncer.schedule();
   },
-  logErr(prop: string, args: any[], caller: string, err: Error) {
-    this.requests.push(
-      `failed - (${Date.now()}) ${prop} (${args.join(", ")}) from ${caller}: ${err.message}`,
-    );
+  logErr(prop: string, caller: string, message: string) {
+    this.requests.push(`failed - (${Date.now()}) ${prop} () from ${caller}: ${message}`);
     this.debouncer.schedule();
   },
   get(obj, prop) {
@@ -376,24 +373,19 @@ const requestLog = {
           }
           return prom
             .then((res) => {
-              if (prop === "setKey" || prop === "validateKey") {
-                // don't log sensitive data
-                this.log(prop, [], caller);
-              } else {
-                this.log(prop, args || [], caller);
-              }
+              this.log(prop, caller);
               return PromiseBB.resolve(res);
             })
             .catch((err) => {
               if (typeof err === "string") {
                 err = new Error(err);
               }
-              if (prop === "setKey" || prop === "validateKey") {
-                err = redactKeyError(err, args[0]);
-                this.logErr(prop, [], caller, err);
-              } else {
-                this.logErr(prop, args || [], caller, err);
+              const validating = prop === "setKey" || prop === "validateKey";
+              if (validating || prop === "getDownloadURLs") {
+                err = redactKeyError(err, args[validating ? 0 : 2]);
               }
+              // SDK arguments and echoed error text can both contain credentials.
+              this.logErr(prop, caller, validating ? err.message : err.name);
               err.stack +=
                 "\n\nCalled from:\n\n" +
                 stack
@@ -1185,18 +1177,6 @@ function once(api: IExtensionApi, callbacks: Array<(nexus: NexusT) => void>) {
 
   Object.assign(api.ext, extendAPI(api, nexus));
 
-  nexus
-    .getModInfo(1, SITE_ID)
-    .then((info) => {
-      api.store.dispatch(setNewestVersion(info.version));
-    })
-    .catch((err) => {
-      // typically just missing the api key or a downtime
-      log("info", "failed to determine newest Vortex version", {
-        error: getErrorMessageOrDefault(err),
-      });
-    });
-
   checkModsWithMissingMeta(api);
 
   callbacks.forEach((cb) => cb(nexus));
@@ -1544,6 +1524,7 @@ function init(context: IExtensionContext): boolean {
   const onCancelLogin = () => onCancelLoginImpl(context.api);
 
   context.registerDialog("login-dialog", LoginDialog, () => ({
+    onSetAPIKey: (key: string) => submitPersonalKey(context.api, nexus, key),
     onCancelLogin,
     onReceiveCode: (code: string, state: string) => oauthCallback(context.api, code, state),
   }));

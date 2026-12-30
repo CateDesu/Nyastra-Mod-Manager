@@ -9,6 +9,9 @@ import {
   convertNXMIdReverse,
   nexusGameId,
 } from "../../nexus_integration/util/convertGameId";
+import type { IDownload } from "../types/IDownload";
+import { importedArchiveGame } from "./archiveOwnership";
+import getDownloadGames from "./getDownloadGames";
 
 export function downloadDomains(state: IState, gameIds: string[]): Set<string> {
   const domains = new Set([SITE_ID]);
@@ -85,7 +88,13 @@ export function supportsDownload(
   });
 }
 
-export function metadataGames(state: IState, target: string, previous: string[]): string[] {
+export function preserveImportedGame(download: IDownload, games: string[]): string[] {
+  const storage = importedArchiveGame(download);
+  return storage ? [...new Set([storage, ...games])] : games;
+}
+
+export function metadataGames(state: IState, target: string, download: IDownload): string[] {
+  const previous = getDownloadGames(download);
   // Keep explicit multi-game choices and tools. A single storage location
   // alone does not establish compatibility with a different game.
   const keep = previous.filter(
@@ -94,5 +103,5 @@ export function metadataGames(state: IState, target: string, previous: string[])
       previous.length > 1 ||
       downloadDomains(state, [id]).has(nexusGameId(gameById(state, target), target).toLowerCase()),
   );
-  return [...new Set([target, ...keep])];
+  return preserveImportedGame(download, [...new Set([target, ...keep])]);
 }

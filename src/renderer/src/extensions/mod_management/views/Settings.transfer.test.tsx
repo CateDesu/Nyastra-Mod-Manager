@@ -4,8 +4,10 @@ import path from "node:path";
 import React from "react";
 import { afterEach, expect, vi } from "vitest";
 
+import { closeDialog } from "../../../actions/notifications";
 import { makeApiHarness, makeMod, makeProfile } from "../../../test-utils/builders";
 import { test } from "../../../test-utils/deploymentTest";
+import { ProcessCanceled, UserCanceled } from "../../../util/CustomErrors";
 import * as nativeFs from "../../../util/fs";
 import { prepareStagingTransfer, STAGING_TRANSFER_TAG } from "../../../util/transferPath";
 import { DOWNLOADS_DIR_TAG } from "../../download_management/util/downloadDirectory";
@@ -46,6 +48,8 @@ afterEach(() => {
 });
 for (const kind of [
   "empty",
+  "running-tool",
+  "foreign-cancel",
   "new",
   "identical",
   "same-instance",
@@ -69,6 +73,8 @@ for (const kind of [
   const failed = kind.endsWith("denied");
   const existing = ![
     "empty",
+    "running-tool",
+    "foreign-cancel",
     "new",
     "empty-denied",
     "private-cleanup-denied",
@@ -265,25 +271,44 @@ for (const kind of [
         sourceCleanup(fs.existsSync(path.join(destination, STAGING_TRANSFER_TAG)));
       return removeSource(...args);
     });
+    const blocked = kind === "running-tool" || kind === "foreign-cancel";
+    if (blocked) {
+      h.setState((state) => {
+        if (kind === "running-tool") {
+          state.session.base.toolsRunning = { game: { started: 1, exclusive: false, pid: 1 } };
+        } else {
+          state.app.instanceId = "other";
+        }
+      });
+    }
+    const manifest = h.inGame("vortex.deployment.json");
+    const before = fs.readFileSync(manifest);
     const purgeCallbacks = vi.fn();
     const handler = h.api.events.listeners("purge-mods")[0] as any;
     h.api.events.removeAllListeners("purge-mods");
-    h.api.events.on("purge-mods", (fallback, cb) => {
-      const operation = handler(fallback, (error) => {
-        purgeCallbacks(error);
-        if (failed && !error)
-          fs.chmodSync(kind === "copy-file-denied" ? source : path.dirname(source), 0);
-        if (kind === "private-cleanup-denied" && !error) fs.chmodSync(destination, 0);
-        if (kind === "tag-directory" && !error) {
-          fs.rmSync(path.join(destination, tag));
-          fs.mkdirSync(path.join(destination, tag));
-          fs.writeFileSync(path.join(destination, tag, "keep"), "tag directory bytes");
-        }
-        cb(error);
-      });
+    h.api.events.on("purge-mods", (fallback, cb, options) => {
+      expect(fallback).toBe(false);
+      expect(options).toEqual({ failOnError: true });
+      const operation = handler(
+        fallback,
+        (error) => {
+          purgeCallbacks(error);
+          if (failed && !error)
+            fs.chmodSync(kind === "copy-file-denied" ? source : path.dirname(source), 0);
+          if (kind === "private-cleanup-denied" && !error) fs.chmodSync(destination, 0);
+          if (kind === "tag-directory" && !error) {
+            fs.rmSync(path.join(destination, tag));
+            fs.mkdirSync(path.join(destination, tag));
+            fs.writeFileSync(path.join(destination, tag, "keep"), "tag directory bytes");
+          }
+          cb(error);
+        },
+        options,
+      );
       native.push(operation);
       return operation;
     });
+    const switched = vi.fn();
     const changed = vi.fn((id, value) => h.api.store.dispatch(setInstallPath(id, value)));
     const transfers = vi.fn((id, value) => h.api.store.dispatch(setTransferMods(id, value)));
     const errors = vi.fn();
@@ -303,6 +328,7 @@ for (const kind of [
       modActivity: [],
       instanceId: "maxb-transfer",
       t: (s) => s,
+      onSetActivator: switched,
       onSetInstallPath: changed,
       onSetTransfer: transfers,
       onShowError: errors,
@@ -346,6 +372,35 @@ for (const kind of [
             : admission;
         terminalBeforeRelease = terminal.mock.calls.length;
         release();
+      }
+      if (blocked) {
+        const cancel = async (count: number) => {
+          if (kind !== "foreign-cancel") return;
+          const dialogs = () => h.dispatched.filter((a) => a.type === "SHOW_MODAL_DIALOG");
+          await vi.waitFor(() => expect(dialogs()).toHaveLength(count));
+          const prompt = dialogs().at(-1).payload as { id: string; title: string };
+          expect(prompt.title).toBe("Purge files from different instance?");
+          h.api.store.dispatch(closeDialog(prompt.id, "Cancel"));
+        };
+        await cancel(1);
+        await drain();
+        ui.nextState.currentActivator = "different-method";
+        const switching = ui.applyActivator();
+        await cancel(2);
+        await switching;
+        await drain();
+        expect(purgeCallbacks).toHaveBeenCalledTimes(2);
+        for (const [error] of purgeCallbacks.mock.calls) {
+          expect(error).toBeInstanceOf(kind === "foreign-cancel" ? UserCanceled : ProcessCanceled);
+        }
+        expect(switched).not.toHaveBeenCalled();
+        expect(changed).not.toHaveBeenCalled();
+        expect(transfers).not.toHaveBeenCalled();
+        expect(fs.readFileSync(manifest)).toEqual(before);
+        expect(fs.readFileSync(source, "utf8")).toBe("current mod bytes");
+        expect(fs.statSync(source).ino).toBe(fs.statSync(h.inGame("config.ini")).ino);
+        expect(fs.existsSync(target)).toBe(false);
+        return;
       }
       await drain();
       for (const limiter of [manager.mInstallLimit, manager.mDependencyPipelineLimit]) {

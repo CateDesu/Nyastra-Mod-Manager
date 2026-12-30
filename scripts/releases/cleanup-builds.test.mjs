@@ -162,9 +162,76 @@ test("draft, empty and still uploading assets cannot replace published builds", 
       index ? asset : { ...asset, size: 0, state: "starter" },
     ),
   });
-  await cleanupGithubBuilds(f.request);
+  await assert.rejects(cleanupGithubBuilds(f.request), /before cleanup/);
   assert.deepEqual(f.deleted(), []);
   assert.ok(!f.calls.some(([, url]) => url.includes("/releases/3/")));
+});
+
+test("manual cleanup never deletes anything during an incomplete upload", async (t) => {
+  for (const incomplete of [
+    [],
+    assets("4.0.0", 40).slice(1),
+    assets("4.0.0", 40).map((asset) => ({ ...asset, size: 0 })),
+  ]) {
+    const f = await github(t, {
+      "/releases?per_page=100&page=1": [
+        release(1, "2.0.0"),
+        release(2, "3.0.0"),
+        release(3, "4.0.0"),
+      ],
+      "/releases/1/assets?per_page=100&page=1": assets("2.0.0", 10),
+      "/releases/2/assets?per_page=100&page=1": assets("3.0.0", 20),
+      "/releases/3/assets?per_page=100&page=1": incomplete,
+      "/actions/artifacts?per_page=100&page=1": { artifacts: [artifact(1), artifact(2)] },
+      "/actions/runs/1": completed,
+      "/actions/runs/2": completed,
+    });
+    await assert.rejects(cleanupGithubBuilds(f.request), /before cleanup/);
+    assert.deepEqual(f.deleted(), []);
+  }
+});
+
+test("manual cleanup can resume after pruning historical releases", async (t) => {
+  const f = await github(t, {
+    "/releases?per_page=100&page=1": [
+      release(1, "2.0.0"),
+      release(2, "3.0.0"),
+      release(3, "4.0.0"),
+    ],
+    "/releases/1/assets?per_page=100&page=1": [],
+    "/releases/2/assets?per_page=100&page=1": assets("3.0.0", 20).slice(2),
+    "/releases/3/assets?per_page=100&page=1": assets("4.0.0", 40),
+  });
+  await cleanupGithubBuilds(f.request);
+  assert.deepEqual(f.deleted(), ["/releases/assets/22"]);
+});
+
+test("checks older artifact ownership once per run before any deletion", async (t) => {
+  const f = await github(t, {
+    "/actions/artifacts?per_page=100&page=1": {
+      artifacts: [
+        artifact(1),
+        artifact(2),
+        artifact(3, { workflow_run: { id: 3, head_branch: "feature" } }),
+        artifact(4),
+        artifact(5, { workflow_run: { id: 4, head_branch: "main" } }),
+        artifact(6),
+      ],
+    },
+    "/actions/runs/1": { httpStatus: 403 },
+    "/actions/runs/2": { ...completed, head_branch: "feature" },
+    "/actions/runs/4": completed,
+    "/actions/runs/6": completed,
+  });
+  await assert.rejects(cleanupGithubBuilds(f.request), /HTTP 403/);
+  assert.deepEqual(f.deleted(), []);
+  assert.equal(f.calls.filter(([, url]) => url.endsWith("/actions/runs/4")).length, 1);
+  f.responses["/actions/runs/1"] = { head_branch: "main" };
+  await assert.rejects(cleanupGithubBuilds(f.request), /Invalid workflow run metadata/);
+  assert.deepEqual(f.deleted(), []);
+  f.responses["/actions/runs/1"] = { ...completed, path: ".github/workflows/other.yml" };
+  await cleanupGithubBuilds(f.request);
+  assert.deepEqual(f.deleted(), ["/actions/artifacts/5", "/actions/artifacts/4"]);
 });
 
 test("all release, asset and artifact pages are read before deletion", async (t) => {
@@ -185,6 +252,7 @@ test("all release, asset and artifact pages are read before deletion", async (t)
       artifacts: Array.from({ length: 100 }, (_, id) => ({ id: id + 100, name: "unrelated" })),
     },
     "/actions/artifacts?per_page=100&page=2": { artifacts: [artifact(1), artifact(2)] },
+    "/actions/runs/1": completed,
     "/actions/runs/2": completed,
   });
   assert.deepEqual(await cleanupGithubBuilds(f.request), { releaseAssets: 3, artifacts: 1 });
@@ -215,6 +283,7 @@ test("artifact cleanup requires a successful packaging run and retains newer unf
     },
     "/actions/runs/4": { ...completed, status: "in_progress", conclusion: null },
     "/actions/runs/3": { ...completed, path: ".github/workflows/unrelated.yml" },
+    "/actions/runs/1": completed,
     "/actions/runs/2": completed,
   });
   assert.deepEqual(await cleanupGithubBuilds(f.request, { artifactsOnly: true }), {
@@ -259,6 +328,8 @@ test("deletion failures stop cleanup and already deleted artifacts can be retrie
     "/actions/artifacts?per_page=100&page=1": {
       artifacts: [artifact(1), artifact(2), artifact(3)],
     },
+    "/actions/runs/1": completed,
+    "/actions/runs/2": completed,
     "/actions/runs/3": completed,
     "DELETE /actions/artifacts/2": { httpStatus: 403 },
   });

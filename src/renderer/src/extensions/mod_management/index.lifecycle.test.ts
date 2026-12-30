@@ -5,6 +5,7 @@ import path from "node:path";
 import Bluebird from "bluebird";
 import { afterEach, expect, test, vi } from "vitest";
 
+import { closeDialog } from "../../actions/notifications";
 import {
   makeApiHarness,
   makeGameStored,
@@ -15,7 +16,7 @@ import {
   resetHarnessRegistries,
 } from "../../test-utils/builders";
 import type { IExtensionContext } from "../../types/IExtensionContext";
-import { ProcessCanceled } from "../../util/CustomErrors";
+import { ProcessCanceled, UserCanceled } from "../../util/CustomErrors";
 import * as atomic from "../../util/fsAtomic";
 import { getGame } from "../gamemode_management/util/getGame";
 import hardlinkInit from "../hardlink_activator";
@@ -459,3 +460,65 @@ for (const reason of ["running tool", "canceled purge"] as const) {
     expect((await h.manifest()).map((file) => file.source)).toEqual(["mod"]);
   });
 }
+
+test("cancel on a foreign hardlink manifest cannot trigger fallback purge", async () => {
+  const h = await setup([makeMod({ id: "mod", installationPath: "mod" })]);
+  await h.seed("mod", "deployed");
+  await h.deploySource("mod");
+  h.setState((s) => {
+    s.app.instanceId = "foreign";
+  });
+  const manifest = path.join(h.destination, "vortex.deployment.json");
+  const backup = path.join(h.staging, "vortex.deployment.msgpack");
+  const before = await Promise.all([fs.readFile(manifest), fs.readFile(backup)]);
+  const purge = vi.spyOn(h.method, "purge");
+  const didPurge = vi.fn();
+  h.api.events.on("did-purge", didPurge);
+  const result = new Promise<Error | null>((resolve) =>
+    h.api.events.emit("purge-mods", true, resolve),
+  );
+  const prompt = () => h.dispatched.find((a) => a.type === "SHOW_MODAL_DIALOG");
+  await vi.waitFor(() => expect(prompt()).toBeDefined());
+  const dialog = prompt().payload as { id: string; title: string };
+  expect(dialog.title).toBe("Purge files from different instance?");
+  h.api.store.dispatch(closeDialog(dialog.id, "Cancel"));
+  expect(await result).toBeInstanceOf(UserCanceled);
+  expect(purge).not.toHaveBeenCalled();
+  expect(didPurge).not.toHaveBeenCalled();
+  expect(await h.content()).toBe("deployed");
+  expect((await fs.stat(path.join(h.destination, "config.ini"))).nlink).toBe(2);
+  expect(await Promise.all([fs.readFile(manifest), fs.readFile(backup)])).toEqual(before);
+});
+
+test.each([new ProcessCanceled("blocked"), new Error("unexpected failure")])(
+  "fallback cannot bypass a purge refusal or unexpected error: %s",
+  async (failure) => {
+    const h = await setup([makeMod({ id: "mod", installationPath: "mod" })]);
+    await h.seed("mod", "deployed");
+    await h.deploySource("mod");
+    h.api.events.on("will-purge", () => {
+      throw failure;
+    });
+    const manifest = path.join(h.destination, "vortex.deployment.json");
+    const before = await fs.readFile(manifest);
+    const result = await new Promise<Error | null>((resolve) =>
+      h.api.events.emit("purge-mods", true, resolve),
+    );
+    expect(result).toBe(failure);
+    expect(await h.content()).toBe("deployed");
+    expect(await fs.readFile(manifest)).toEqual(before);
+  },
+);
+
+test("only an unavailable deployment method permits requested manifest recovery", async () => {
+  const h = await setup([makeMod({ id: "mod", installationPath: "mod" })]);
+  await h.seed("mod", "deployed");
+  await h.deploySource("mod");
+  getAllActivators().splice(0);
+  const result = await new Promise<Error | null>((resolve) =>
+    h.api.events.emit("purge-mods", true, resolve),
+  );
+  expect(result).toBeNull();
+  await expect(h.content()).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await fs.readFile(path.join(h.staging, "mod/config.ini"), "utf8")).toBe("deployed");
+});

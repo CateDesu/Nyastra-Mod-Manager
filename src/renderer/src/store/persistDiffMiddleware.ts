@@ -160,7 +160,7 @@ export function createPersistDiffMiddleware(
   let previousState: IState | null = null;
 
   // Batch pending diffs to reduce IPC calls
-  let pendingDiffs: PendingDiffs = {};
+  const pendingDiffs: PendingDiffs = {};
   let flushTimeout: ReturnType<typeof setTimeout> | null = null;
 
   /**
@@ -221,8 +221,8 @@ export function createPersistDiffMiddleware(
           persistApi.sendDiff(hive, serializedOps);
         }
       }
+      delete pendingDiffs[hive];
     }
-    pendingDiffs = {};
   };
 
   // Expose this instance's synchronous flush for the quit-time beforeunload hook.

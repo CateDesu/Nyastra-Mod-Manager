@@ -8,6 +8,7 @@ import { terminate } from "../../../util/errorHandling";
 import { deleteOrNop, getSafe, merge, setOrNop, setSafe } from "../../../util/storeHelper";
 import { objDiff, flatten } from "../../../util/util";
 import * as action from "../actions/state";
+import { IMPORTED_ARCHIVE_GAME } from "../util/archiveOwnership";
 
 export const NUM_SPEED_DATA_POINTS = 30;
 
@@ -16,6 +17,22 @@ export const NUM_SPEED_DATA_POINTS = 30;
  */
 export const stateReducer: IReducerSpec = {
   reducers: {
+    [action.prepareImportedDownloads as any]: (state) => {
+      // The profile stays marked as imported even after it starts new downloads.
+      if (state.importedArchivesPrepared) return state;
+      const files = { ...state.files };
+      for (const id of Object.keys(files)) {
+        const download = files[id];
+        if (!download) continue;
+        const game = Array.isArray(download.game) ? download.game[0] : download.game;
+        files[id] = {
+          ...download,
+          state: ["init", "started"].includes(download.state) ? "paused" : download.state,
+          modInfo: { ...download.modInfo, [IMPORTED_ARCHIVE_GAME]: game },
+        };
+      }
+      return { ...state, files, importedArchivesPrepared: true };
+    },
     [action.initDownload as any]: (state, payload) => {
       if (typeof payload.id !== "string") {
         throw new Error("invalid download id");

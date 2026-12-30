@@ -1,8 +1,12 @@
 import { EventEmitter } from "node:events";
+import { existsSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 import { describe, expect, it, vi } from "vitest";
 
-import MainWindow from "./MainWindow";
+import { BrowserDownloads } from "./browserDownloads";
+import { betterIpcMain } from "./ipc";
+import MainWindow, { type SecondaryAction } from "./MainWindow";
 
 type Headers = { requestHeaders: Record<string, string> };
 type HeaderListener = (
@@ -36,7 +40,8 @@ vi.mock("electron", () => {
   });
   webviewSessionRef.current = webviewSession;
   return {
-    app: { getPath: () => "/tmp" },
+    app: { getPath: () => tmpdir() },
+    dialog: { showErrorBox: vi.fn() },
     ipcMain: { on: vi.fn() },
     session: { fromPartition: () => webviewSession },
     screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1600, height: 900 } }) },
@@ -46,6 +51,8 @@ vi.mock("electron", () => {
           webRequest: { onBeforeSendHeaders: intercept },
         }),
         getURL: () => currentPage,
+        ipc: Object.assign(new EventEmitter(), { handle: vi.fn() }),
+        mainFrame: {},
         send: vi.fn(),
         setWindowOpenHandler: registerPopup,
       });
@@ -55,9 +62,11 @@ vi.mock("electron", () => {
         return Promise.resolve();
       };
       isDestroyed = () => false;
+      close = vi.fn();
     },
   };
 });
+vi.mock("./ipc", () => ({ betterIpcMain: { callback: vi.fn() } }));
 vi.mock("./logging", () => ({ log: vi.fn() }));
 vi.mock("./errorHandling", () => ({
   isQuitting: vi.fn(),
@@ -117,11 +126,59 @@ describe("main window request headers", () => {
       "https://cdn.example.com/mod.zip",
       "mod.zip",
       undefined,
+      undefined,
     );
 
     lastWindow.current!.emit("closed");
     expect(webviewSession.listenerCount("will-download")).toBe(0);
   });
+});
+
+it("discards a browser file completed after its subscription closes", () => {
+  const main = new MainWindow(false);
+  void main.create();
+  const contents = main.getHandle()!.webContents;
+  const frame = { senderFrame: contents.mainFrame };
+  const start = () => {
+    let saved = "";
+    const item = Object.assign(new EventEmitter(), {
+      getURL: () => "blob:https://example.com/archive",
+      getFilename: () => "mod.zip",
+      setSavePath: (file: string) => {
+        saved = file;
+        writeFileSync(file, "archive");
+      },
+    });
+    contents.session.emit("will-download", {}, item);
+    return { item, saved };
+  };
+  try {
+    contents.ipc.emit("browser-download:subscribe", frame, "first");
+    const first = start();
+    contents.ipc.emit("browser-download:unsubscribe", frame, "first");
+    contents.ipc.emit("browser-download:subscribe", frame, "second");
+    first.item.emit("done", {}, "completed");
+    expect(existsSync(first.saved)).toBe(false);
+    expect(windowContents.current!.send).not.toHaveBeenCalledWith(
+      "received-url",
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+    );
+    const second = start();
+    second.item.emit("done", {}, "completed");
+    expect(windowContents.current!.send).toHaveBeenCalledWith(
+      "received-url",
+      second.item.getURL(),
+      "mod.zip",
+      expect.any(String),
+      "second",
+    );
+    expect(existsSync(second.saved)).toBe(true);
+  } finally {
+    lastWindow.current!.emit("closed");
+  }
 });
 
 describe("main window navigation", () => {
@@ -172,4 +229,77 @@ it("enforces the sandbox and strips preload scripts from attached webviews", () 
     contextIsolation: true,
     sandbox: true,
   });
+});
+
+it("queues secondary actions until listener readiness, including after reload", () => {
+  const queued: SecondaryAction[] = [
+    { url: "nxm://one", install: false },
+    { archive: "/tmp/two.zip" },
+  ];
+  const main = new MainWindow(false, undefined, queued);
+  void main.create();
+  const owner = main.getHandle()!.webContents;
+  const ready = () => owner.ipc.emit("arguments:ready", { senderFrame: owner.mainFrame });
+  main.flushArguments();
+  owner.ipc.emit("arguments:ready", { senderFrame: {} });
+  expect(windowContents.current!.send).not.toHaveBeenCalled();
+  ready();
+  ready();
+  expect(vi.mocked(windowContents.current!.send).mock.calls).toEqual([
+    ["external-url", "nxm://one", undefined, false],
+    ["install-archive", "/tmp/two.zip"],
+  ]);
+  owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+  queued.push({ url: "nxm://three", install: true });
+  main.flushArguments();
+  expect(windowContents.current!.send).toHaveBeenCalledTimes(2);
+  ready();
+  expect(windowContents.current!.send).toHaveBeenLastCalledWith(
+    "external-url",
+    "nxm://three",
+    undefined,
+    true,
+  );
+  expect(queued).toEqual([]);
+});
+
+it("holds a close until the renderer drain succeeds and allows retry", async () => {
+  const main = new MainWindow(false);
+  void main.create();
+  const win = main.getHandle()!;
+  win.webContents.ipc.emit("persist:ready", { senderFrame: win.webContents.mainFrame });
+  const close = vi.spyOn(win, "close");
+  vi.mocked(betterIpcMain.callback).mockRejectedValueOnce(new Error("write failed"));
+  await expect(main.prepareClose()).rejects.toThrow("write failed");
+  const gate = Promise.withResolvers<void>();
+  vi.mocked(betterIpcMain.callback).mockReturnValueOnce(gate.promise);
+  const event = { preventDefault: vi.fn() };
+  win.emit("close", event);
+  win.emit("close", event);
+  expect(event.preventDefault).toHaveBeenCalledTimes(2);
+  expect(close).not.toHaveBeenCalled();
+  gate.resolve();
+  await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+});
+
+it("saves the download record after an active browser move completes", async () => {
+  const main = new MainWindow(false);
+  void main.create();
+  const contents = main.getHandle()!.webContents;
+  contents.ipc.emit("persist:ready", { senderFrame: contents.mainFrame });
+  const move = Promise.withResolvers<void>();
+  const waiting = vi
+    .spyOn(BrowserDownloads.prototype, "waitForMoves")
+    .mockReturnValueOnce(move.promise);
+  const drain = vi.mocked(betterIpcMain.callback).mockClear().mockResolvedValueOnce(undefined);
+  try {
+    const closing = main.prepareClose();
+    expect(waiting).toHaveBeenCalledOnce();
+    expect(drain).not.toHaveBeenCalled();
+    move.resolve();
+    await closing;
+    expect(drain).toHaveBeenCalledOnce();
+  } finally {
+    waiting.mockRestore();
+  }
 });

@@ -11,6 +11,7 @@ import type { IExtensionApi } from "@/types/IExtensionContext";
 import {
   setEnabledModsBeforeDisable,
   setModEnabled,
+  setModsEnabled,
 } from "../../../profile_management/actions/profiles";
 import { setNextProfile } from "../../../profile_management/actions/settings";
 import { profilesReducer } from "../../../profile_management/reducers/profiles";
@@ -128,6 +129,21 @@ describe("profile mod controls", () => {
     expect(isEnabled("b")).toBe(true);
   });
 
+  it("remembers a later manual disable across restart without pruning mechanical changes", async () => {
+    await changeProfileMods(api, "p", "disable");
+    await setModsEnabled(api, "p", ["a", "c"], true);
+    await setModsEnabled(api, "p", ["c"], false, { willBeReplaced: true });
+    await setModsEnabled(api, "p", ["a"], false, { reason: "user_manual" });
+    expect(saved()).toEqual(["c"]);
+    const persisted = JSON.parse(JSON.stringify(api.getState().persistent.profiles));
+    harness.setState((state) => {
+      state.persistent.profiles = persisted;
+    });
+    await changeProfileMods(api, "p", "restore");
+    expect([isEnabled("a"), isEnabled("c")]).toEqual([false, true]);
+    expect(saved()).toBeUndefined();
+  });
+
   it("restores after serializing and hydrating the profile state", async () => {
     await changeProfileMods(api, "p", "disable");
     const persisted = JSON.parse(JSON.stringify(api.getState().persistent.profiles));
@@ -208,17 +224,21 @@ describe("profile mod controls", () => {
     expect(saved()).toBeUndefined();
   });
 
-  it.each(["deployment", "deployment_pending", "purging", "conflicts", "installing_dependencies"])(
-    "blocks changes during %s",
-    async (task) => {
-      harness.setState((state) => {
-        state.session.base = { activity: { mods: [task] } } as never;
-      });
-      expect(modEnableControlsBlocked(api.getState())).toBe(true);
-      expect(await changeProfileMods(api, "p", "disable")).toBe(false);
-      expect(isEnabled("a")).toBe(true);
-    },
-  );
+  it.each([
+    "deployment",
+    "deployment_pending",
+    "purging",
+    "conflicts",
+    "installing_dependencies",
+    "installing",
+  ])("blocks changes during %s", async (task) => {
+    harness.setState((state) => {
+      state.session.base = { activity: { mods: [task] } } as never;
+    });
+    expect(modEnableControlsBlocked(api.getState())).toBe(true);
+    expect(await changeProfileMods(api, "p", "disable")).toBe(false);
+    expect(isEnabled("a")).toBe(true);
+  });
 
   it("blocks changes while a profile switch or installation is running", async () => {
     api.store.dispatch(setNextProfile("other"));

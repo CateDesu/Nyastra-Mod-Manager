@@ -110,46 +110,37 @@ async function releasePlan(request, releaseId) {
     candidates.push({ release, version, channel, builds });
   }
   const retained = new Map();
-  for (const candidate of candidates) {
-    for (const arch of new Set(candidate.builds.map((build) => build.arch))) {
-      const complete = extensions.every((extension) =>
-        candidate.builds.some(
-          (build) =>
-            build.arch === arch &&
-            build.extension === extension &&
-            !build.blockmap &&
-            build.asset.state === "uploaded" &&
-            build.asset.size > 0,
-        ),
-      );
-      if (!complete) continue;
-      const key = `${candidate.channel}/${arch}`;
-      const previous = retained.get(key);
-      if (!previous || semver.compareBuild(candidate.version, previous.version) > 0)
-        retained.set(key, candidate);
-    }
-  }
-  if (
-    releaseId &&
-    ![...retained.values()].some((candidate) => candidate.release.id === releaseId)
-  ) {
-    const published = candidates.find((candidate) => candidate.release.id === releaseId);
+  const incomplete =
+    "Published release needs uploaded ZIP, AppImage and Debian builds before cleanup";
+  if (releaseId && !candidates.some(({ release }) => release.id === releaseId))
+    throw new Error(incomplete);
+  const newestFirst = candidates.toSorted((a, b) => semver.compareBuild(b.version, a.version));
+  for (const candidate of newestFirst) {
+    const { channel, builds, release } = candidate;
+    const arches = new Set(builds.map((build) => build.arch));
+    // Older releases may have already lost some or all of their superseded assets.
     if (
-      !published ||
-      !extensions.every((extension) =>
-        published.builds.some(
-          (build) =>
-            build.arch === "x64" &&
-            build.extension === extension &&
-            !build.blockmap &&
-            build.asset.state === "uploaded" &&
-            build.asset.size > 0,
-        ),
-      )
-    )
-      throw new Error(
-        "Published release needs uploaded ZIP, AppImage and Debian builds before cleanup",
-      );
+      arches.size === 0 &&
+      (release.id === releaseId ||
+        ![...retained.values()].some((other) => other.channel === channel))
+    ) {
+      throw new Error(incomplete);
+    }
+    for (const arch of arches) {
+      const key = `${channel}/${arch}`;
+      const files = builds.filter((build) => build.arch === arch);
+      if (files.some(({ asset }) => asset.state !== "uploaded" || asset.size === 0))
+        throw new Error(incomplete);
+      if (retained.has(key) && release.id !== releaseId) continue;
+      if (
+        !extensions.every((extension) =>
+          files.some((build) => build.extension === extension && !build.blockmap),
+        )
+      ) {
+        throw new Error(incomplete);
+      }
+      if (!retained.has(key)) retained.set(key, candidate);
+    }
   }
   return candidates.flatMap((candidate) =>
     candidate.builds
@@ -179,31 +170,25 @@ async function artifactPlan(request) {
     (left, right) =>
       Date.parse(right.created_at) - Date.parse(left.created_at) || right.id - left.id,
   );
+  const runs = new Map();
+  const obsolete = [];
+  let replacement;
   for (const artifact of builds) {
-    if (
-      artifact.expired ||
-      artifact.size_in_bytes === 0 ||
-      artifact.workflow_run.head_branch !== "main"
-    )
-      continue;
-    const run = await request(`/actions/runs/${artifact.workflow_run.id}`);
-    if (
-      run.status !== "completed" ||
-      run.conclusion !== "success" ||
-      run.head_branch !== "main" ||
-      run.path !== ".github/workflows/package-linux.yml"
-    )
-      continue;
-    return builds
-      .filter(
-        (old) =>
-          old.id !== artifact.id &&
-          (Date.parse(old.created_at) < Date.parse(artifact.created_at) ||
-            (old.created_at === artifact.created_at && old.id < artifact.id)),
-      )
-      .map((old) => `/actions/artifacts/${old.id}`);
+    const { id, head_branch } = artifact.workflow_run;
+    if (head_branch !== "main") continue;
+    if (!replacement && (artifact.expired || artifact.size_in_bytes === 0)) continue;
+    if (!runs.has(id)) runs.set(id, await request(`/actions/runs/${id}`));
+    const run = runs.get(id);
+    if (typeof run?.head_branch !== "string" || typeof run.path !== "string")
+      throw new Error("Invalid workflow run metadata");
+    if (run.head_branch !== "main" || run.path !== ".github/workflows/package-linux.yml") continue;
+    if (replacement) {
+      if (artifact.id !== replacement.id) obsolete.push(`/actions/artifacts/${artifact.id}`);
+    } else if (run.status === "completed" && run.conclusion === "success") {
+      replacement = artifact;
+    }
   }
-  return [];
+  return obsolete;
 }
 
 export async function cleanupGithubBuilds(request, { artifactsOnly = false, releaseId } = {}) {

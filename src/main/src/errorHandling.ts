@@ -22,7 +22,24 @@ export function isQuitting(): boolean {
   return quitting;
 }
 
-/** Terminates the applpication on an error */
+export async function retryPersistenceWrite(error: Error): Promise<boolean> {
+  if (!app.isReady()) return false;
+  const { response } = await dialog.showMessageBox({
+    type: "error",
+    title: "Could not save changes",
+    message: "Resolve the problem and retry. Quitting will lose unsaved changes.",
+    detail: error.message,
+    buttons: ["Retry", "Quit without saving"],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (response === 0) return true;
+  app.exit(1);
+  return false;
+}
+
+/** Terminate on an unrecoverable error. */
 export function terminate(error: Error): void {
   terminateAsync(error).catch(() => {
     /* ignored */

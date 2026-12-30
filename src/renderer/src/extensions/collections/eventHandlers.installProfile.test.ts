@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -5,6 +6,7 @@ import path from "node:path";
 import Zip from "node-7z";
 import { afterEach, expect, vi } from "vitest";
 
+import { archiveHash } from "../../test-utils/archiveHash";
 import {
   makeApiHarness,
   makeDownload,
@@ -104,6 +106,7 @@ async function makeInstaller(root: string, enable: boolean) {
   );
   const archive = path.join(directory, "revision.zip");
   await new Zip().add(archive, [payload, manifest]);
+  h.api.genMd5Hash = archiveHash;
   const bytes = fs.readFileSync(archive);
   h.setState((state) => {
     state.persistent.downloads.files.revision = makeDownload({
@@ -112,7 +115,7 @@ async function makeInstaller(root: string, enable: boolean) {
       state: "finished",
       game: [GAME],
       size: bytes.length,
-      fileMD5: "0123456789abcdef0123456789abcdef",
+      fileMD5: createHash("md5").update(bytes).digest("hex"),
     });
   });
   const work: PromiseLike<unknown>[] = [];

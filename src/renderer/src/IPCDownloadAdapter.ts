@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, rename, rmdir, stat } from "node:fs/promises";
+import { mkdir, open, rename, stat } from "node:fs/promises";
 import * as path from "node:path";
 
 import { getErrorCode, unknownToError } from "@vortex/shared";
@@ -49,6 +49,7 @@ import { downloadPathForGame } from "./extensions/download_management/selectors"
 import type { IDownload } from "./extensions/download_management/types/IDownload";
 import {
   archiveOwners,
+  archiveStorageGame,
   archiveOwnership,
   downloadArchivePath,
   physicalArchivePath,
@@ -74,9 +75,9 @@ import {
 } from "./extensions/nexus_integration/util/convertGameId";
 import { activeGameId } from "./extensions/profile_management/selectors";
 import { log } from "./logging";
+import { flushPendingDiffsSync } from "./store/persistDiffMiddleware";
 import type { IExtensionApi } from "./types/IExtensionContext";
 import type { IState } from "./types/IState";
-import getVortexPath from "./util/getVortexPath";
 import { resolveWinePath } from "./util/resolvePathCase";
 import { batchDispatch, flatten } from "./util/util";
 
@@ -222,6 +223,23 @@ export class IPCDownloadAdapter {
     });
 
     window.api.downloader.onResolve((collationId) => this.#resolve(collationId));
+    window.api.downloader.onInvalidateCheckpoint?.(async (downloadId, dest, keepPrefix) => {
+      const checkpoint = this.#api.getState().persistent.downloads.checkpoints[downloadId];
+      if (!checkpoint || checkpoint.dest !== dest) throw new UserCanceled();
+      this.#api.store.dispatch(
+        setDownloadCheckpoint(downloadId, {
+          ...checkpoint,
+          completedRanges: keepPrefix > 0 ? [{ start: 0, end: keepPrefix - 1 }] : [],
+          etag: keepPrefix ? checkpoint.etag : undefined,
+        }),
+      );
+      const saved = this.#api.getState().persistent.downloads.checkpoints[downloadId];
+      if (!saved || saved.completedRanges.some((range) => range.end >= keepPrefix)) {
+        throw new Error("Could not invalidate download checkpoint");
+      }
+      flushPendingDiffsSync();
+      await window.api.persist.finalizeWrite();
+    });
 
     api.events.on("start-download", (...args: unknown[]) => {
       const parsed = startDownloadArgsSchema.safeParse(args);
@@ -493,8 +511,10 @@ export class IPCDownloadAdapter {
     downloadId: string,
     wireState: WireDownloadState,
     activeDownload: ActiveDownload,
+    release?: () => Promise<void>,
   ): Promise<void> {
     const promise = Promise.resolve()
+      .then(release)
       .then(() => this.#completeDownload(downloadId, wireState, activeDownload))
       .finally(() => this.#finalizing.delete(downloadId));
     this.#finalizing.set(downloadId, { activeDownload, promise });
@@ -517,7 +537,7 @@ export class IPCDownloadAdapter {
         const state = this.#api.getState();
         download = state.persistent.downloads.files?.[downloadId];
         if (download?.localPath === undefined) return undefined;
-        const gameId = toInternalGameId(this.#api, download.game?.[0] ?? activeGameId(state));
+        const gameId = archiveStorageGame(state, download);
         const dlPath = await resolveWinePath(downloadPathForGame(state, gameId));
         tempPath = path.join(dlPath, download.localPath);
         requestedName = wireState.fileName ?? activeDownload?.fileNameHint ?? download.localPath;
@@ -788,11 +808,7 @@ export class IPCDownloadAdapter {
     return { state, dlPath, gameIds };
   }
 
-  // Adopts a file the embedded browser already downloaded (a blob) as a finished download. The main
-  // process saved it to <temp>/<fileName>.tmp; this moves it into the download folder under a free
-  // name and hands off to #completeDownload, so it takes the exact same finish/hash/callback/install
-  // path as a network download (and emits did-finish-download, which collections and auto-install
-  // wait on). browse-for-download encodes its result as "<url>|<fileName><<referer>".
+  // Main owns the temporary file until the archive move settles.
   async #adoptBrowserDownload(
     rawUrls: string[],
     modInfo: ModInfo,
@@ -806,22 +822,28 @@ export class IPCDownloadAdapter {
       if (!/^nyastra-blob-[a-zA-Z0-9]{6}$/.test(temporaryId ?? "")) {
         throw new Error("browser download has no valid temporary file identifier");
       }
-      const rawName = encodedName ? decodeURIComponent(encodedName) : fileNameHint;
-      if (rawName === undefined || rawName === "") {
-        throw new Error("browser download has no file name to adopt");
-      }
-      const fileName = normalizeDownloadFileName(rawName);
-
+      const temporaryDirectory = await window.api.downloader.claimBrowserDownload(temporaryId);
+      const release = async () => {
+        try {
+          await window.api.downloader.releaseBrowserDownload(temporaryId);
+        } catch (err) {
+          log("warn", "Failed to release temporary browser download", { temporaryId, err });
+        }
+      };
       const { id, finalName, size } = await withArchiveMutation(this.#api, async () => {
+        const rawName = encodedName ? decodeURIComponent(encodedName) : fileNameHint;
+        if (rawName === undefined || rawName === "") {
+          throw new Error("browser download has no file name to adopt");
+        }
+        const fileName = normalizeDownloadFileName(rawName);
+
         const { dlPath, gameIds } = await this.#resolveDownloadTarget(modInfo);
 
-        const temporaryDirectory = path.join(getVortexPath("temp"), temporaryId);
         const finalName = await moveDownloadToFreeName(
           path.join(temporaryDirectory, "download"),
           dlPath,
           fileName,
         );
-        await rmdir(temporaryDirectory).catch(() => undefined);
         const finalPath = path.join(dlPath, finalName);
         const { size } = await stat(finalPath);
 
@@ -834,6 +856,9 @@ export class IPCDownloadAdapter {
         this.#api.store.dispatch(downloadProgress(id, size, size, undefined));
 
         return { id, finalName, size };
+      }).catch(async (err) => {
+        await release();
+        throw err;
       });
       const wireState: WireDownloadState = {
         status: "completed",
@@ -844,14 +869,19 @@ export class IPCDownloadAdapter {
         fileName: finalName,
         isChunked: false,
       };
-      await this.#finalizeDownload(id, wireState, {
-        callback,
-        fileNameHint,
-        allowInstall: normalizeAllowInstall(options?.allowInstall),
-        lastBytesReceived: size,
-        lastProgressDispatch: 0,
-        startedEventEmitted: true,
-      });
+      await this.#finalizeDownload(
+        id,
+        wireState,
+        {
+          callback,
+          fileNameHint,
+          allowInstall: normalizeAllowInstall(options?.allowInstall),
+          lastBytesReceived: size,
+          lastProgressDispatch: 0,
+          startedEventEmitted: true,
+        },
+        release,
+      );
     } catch (err) {
       callback?.(unknownToError(err));
     }

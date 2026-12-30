@@ -97,6 +97,7 @@
   "npmRebuild": false,
   "deb": {
     "afterInstall": "../../../scripts/deb-after-install.sh",
+    "afterRemove": "../../../scripts/deb-after-remove.sh",
     "desktop": {
       "Icon": "/opt/Nyastra's Mod Manager/nyastra.png",
       "StartupWMClass": "nyastra-mod-manager"

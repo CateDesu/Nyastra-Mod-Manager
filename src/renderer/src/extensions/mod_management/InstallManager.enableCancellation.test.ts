@@ -85,6 +85,11 @@ test("public enable hook cancellation settles before a successful retry", async 
   const archive = path.join(directory, "member.zip");
   await new Zip().add(archive, [source]);
   const archiveBefore = fs.readFileSync(archive);
+  h.api.genMd5Hash = () =>
+    Bluebird.resolve({
+      md5sum: "0123456789abcdef0123456789abcdef",
+      numBytes: archiveBefore.length,
+    });
   h.setState((state) => {
     state.persistent.downloads.files.archive = makeDownload({
       id: "archive",

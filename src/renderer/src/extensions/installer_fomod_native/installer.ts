@@ -35,10 +35,9 @@ export const install = async (
   const invokeInstall = async (validate: boolean) => {
     // When override instructions file is present, use only the universal stop patterns and null pluginPath
     // to prevent any automatic path manipulation (both FindPathPrefix and pluginPath stripping)
-    const stopPatterns = details?.hasInstructionsOverrideFile
-      ? uniPatterns
-      : getStopPatterns(gameId, getGame(gameId));
-    const pluginPath = details?.hasInstructionsOverrideFile ? null : getPluginPath(gameId);
+    const overrideLayout = !details?.collection && details?.hasInstructionsOverrideFile;
+    const stopPatterns = overrideLayout ? uniPatterns : getStopPatterns(gameId, getGame(gameId));
+    const pluginPath = overrideLayout ? null : getPluginPath(gameId);
 
     // Skip Redux dialog-state dispatches when we have a preset and are running
     // unattended (collection install). The C# fomod still calls uiUpdateState
@@ -99,14 +98,11 @@ export const install = async (
     }
   };
 
+  const shouldBypassDialog = unattended === true && fomodChoices != null;
+  if (details?.collection && details.hasXmlConfigXML && !shouldBypassDialog) {
+    await api.ext.awaitNextPhaseDeployment?.(details.collection);
+  }
   try {
-    const canBeUnattended = fomodChoices != null;
-    const shouldBypassDialog = unattended === true && canBeUnattended;
-    if (details?.hasXmlConfigXML && !shouldBypassDialog) {
-      // This mod will require user interaction, we need to make sure
-      //  the the previous phase is deployed.
-      await api.ext.awaitNextPhaseDeployment?.();
-    }
     const result = await invokeInstall(true);
     return result;
   } catch (err) {

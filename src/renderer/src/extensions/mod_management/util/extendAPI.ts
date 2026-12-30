@@ -1,50 +1,17 @@
 import type { IExtensionApi } from "../../../types/api";
-import {
-  getCollectionActiveSession,
-  getCollectionCurrentPhase,
-} from "../../../util/collectionInstallSessionSelectors";
-import { log } from "../../../util/log";
+import { getCollectionActiveSession } from "../../../util/collectionInstallSessionSelectors";
 import type InstallManager from "../InstallManager";
 import type { IDeployOptions } from "../types/IDeployOptions";
 import type { IModsAPIExtension } from "../types/IModsAPIExtension";
 
 function extendAPI(api: IExtensionApi, installManager: InstallManager): IModsAPIExtension {
-  const activeCollection = () => {
-    const state = api.getState();
-    return getCollectionActiveSession(state);
-  };
-
-  const activePhase = () => {
-    const state = api.getState();
-    const currentPhase = getCollectionCurrentPhase(state);
-    return currentPhase;
-  };
-
   return {
-    awaitNextPhaseDeployment: async () => {
-      // Await the deployment for the next phase of the active collection installation
-      const collection = activeCollection();
-      if (!collection) return;
-
-      const phase = activePhase();
-
-      log("info", "awaitNextPhaseDeployment called", {
-        collectionId: collection.collectionId,
-        phase,
-      });
-
-      // Schedule deployment and wait for pollPhaseSettlement to complete
-      const deploymentPromise = installManager.scheduleDeployOnPhaseSettled(
-        api,
-        collection.collectionId,
-        phase,
-        true,
-      );
-      if (deploymentPromise) {
-        await deploymentPromise;
+    awaitNextPhaseDeployment: async (owner) => {
+      if (owner) {
+        await installManager.awaitPreviousPhaseDeployment(api, owner);
       } else {
-        log("info", "no deployment promise returned");
-        return;
+        const session = getCollectionActiveSession(api.getState());
+        if (session) await installManager.scheduleDeployOnPhaseSettled(api, session.collectionId);
       }
     },
 
@@ -62,7 +29,13 @@ function extendAPI(api: IExtensionApi, installManager: InstallManager): IModsAPI
             resolve();
           }
         };
-        api.events.emit("deploy-mods", callback, profileId, progressCB, deployOptions);
+        const options: IDeployOptions = deployOptions && {
+          manual: deployOptions.manual,
+          profileId: deployOptions.profileId,
+          isCollectionPostprocessCall: deployOptions.isCollectionPostprocessCall,
+          failOnError: deployOptions.failOnError,
+        };
+        api.events.emit("deploy-mods", callback, profileId, progressCB, options);
       });
     },
   };

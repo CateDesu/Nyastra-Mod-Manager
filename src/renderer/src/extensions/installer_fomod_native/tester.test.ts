@@ -1,17 +1,30 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { testSupported } from "./tester";
 
+it("distinguishes a missing native runtime from an unsupported archive", async () => {
+  vi.doMock("@nexusmods/fomod-installer-native", () => {
+    throw new Error("dlopen failed");
+  });
+  try {
+    for (const file of ["wrapped/FOMOD/ModuleConfig.xml", "Fomod\\Script.XML"]) {
+      await expect(testSupported([file], undefined, false)).rejects.toThrow(
+        /glibc 2\.38\+.*GLIBCXX_3\.4\.32.*CXXABI_1\.3\.15/,
+      );
+    }
+    await expect(testSupported(["Data/mod.esp"], undefined, true)).resolves.toEqual({
+      supported: false,
+      requiredFiles: [],
+    });
+  } finally {
+    vi.doUnmock("@nexusmods/fomod-installer-native");
+  }
+});
+
 describe("fomod native testSupported (APP-483)", () => {
-  // In 2.1 the native addon failed to load, so it reported every interactive
-  // fomod as unsupported and installs fell through to the fallback installer
-  // with no dialog. The first test guards that load; the others pin the routing
-  // in tester.ts. Native detection rules are owned and tested upstream, so we don't
-  // re-assert them.
   const xmlScriptFiles = ["fomod/", "fomod/ModuleConfig.xml", "textures/example.dds"];
 
   it("supports an interactive XmlScript fomod so the installer dialog is shown", async () => {
-    // Load guard: if the addon fails to load, this reports unsupported and fails.
     const result = await testSupported(xmlScriptFiles, { hasXmlConfigXML: true }, false);
 
     expect(result.supported).toBe(true);

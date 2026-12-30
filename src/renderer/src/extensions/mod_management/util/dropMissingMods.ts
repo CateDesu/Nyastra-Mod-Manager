@@ -1,3 +1,5 @@
+import { isEqual } from "lodash";
+
 import type { IExtensionApi } from "../../../types/IExtensionContext";
 import { removeMod } from "../actions/mods";
 import type { IMod } from "../types/IMod";
@@ -23,10 +25,15 @@ export function dropMissingMods(
   gameId: string,
   // keyed by modId
   knownMods: Record<string, IMod>,
-  modNames: string[],
+  modIds: string[],
 ): void {
-  modNames.forEach((modId) => {
-    if (canDropMissingMod(knownMods[modId])) {
+  modIds.forEach((modId) => {
+    const mod = api.getState().persistent.mods[gameId]?.[modId];
+    if (
+      canDropMissingMod(knownMods[modId]) &&
+      canDropMissingMod(mod) &&
+      isEqual(mod, knownMods[modId])
+    ) {
       api.store.dispatch(removeMod(gameId, modId));
     }
   });

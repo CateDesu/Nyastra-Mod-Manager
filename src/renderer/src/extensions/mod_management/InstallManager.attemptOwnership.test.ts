@@ -95,6 +95,11 @@ async function fixture(entry: Entry, installed = false) {
   const archive = path.join(directory, "member.zip");
   await new Zip().add(archive, [payload]);
   const archiveBefore = fs.readFileSync(archive);
+  h.api.genMd5Hash = () =>
+    PromiseBB.resolve({
+      md5sum: "0123456789abcdef0123456789abcdef",
+      numBytes: archiveBefore.length,
+    });
   h.setState((state) => {
     state.persistent.downloads.files.archive = makeDownload({
       id: "archive",
@@ -569,6 +574,7 @@ for (const failure of [false, true]) {
       await entered[0].promise;
       const phase = h.i.mPhaseTracker.ensure("source");
       phase.allowedPhase = 0;
+      phase.downloadsFinished.add(0);
       phase.deploymentPromises.set(0, {
         deploymentPromise: Promise.resolve(),
         deployOnSettle: true,

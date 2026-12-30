@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 
-import { parseCommandline, relaunch } from "./cli";
+import { parseCommandline, relaunch, setRelaunchDrain } from "./cli";
 
 const lifecycle = vi.hoisted(() => ({
   relaunch: vi.fn<(options: { args: string[] }) => void>(),
@@ -87,7 +87,7 @@ for (const source of [false, true]) {
 }
 
 for (const minimized of [false, true]) {
-  test(`restart keeps custom storage after a launch with minimized=${minimized}`, () => {
+  test(`restart keeps custom storage after a launch with minimized=${minimized}`, async () => {
     const executable = "/fixture/nyastra-mod-manager";
     const original = process.argv;
     lifecycle.relaunch.mockClear();
@@ -99,7 +99,7 @@ for (const minimized of [false, true]) {
         "--user-data",
         "/fixture/custom profile",
       ];
-      relaunch();
+      await relaunch();
     } finally {
       process.argv = original;
     }
@@ -113,3 +113,65 @@ for (const minimized of [false, true]) {
     expect(parsed.startMinimized).toBeUndefined();
   });
 }
+
+test("preserves repeated state assignments with escaped paths and equals signs", () => {
+  expect(
+    parseCommandline(
+      [
+        program,
+        "--set",
+        'settings.a\\.b="a=b=c"',
+        "-s",
+        'persistent.x={"a":"b=c"}',
+        "--set",
+        "settings.a=null",
+      ],
+      false,
+    ).set,
+  ).toEqual([
+    { key: "settings.a\\.b", value: '"a=b=c"' },
+    { key: "persistent.x", value: '{"a":"b=c"}' },
+    { key: "settings.a", value: "null" },
+  ]);
+});
+
+test.each(["missing", "=true", "key=", 'key="broken', "key=foo=bar"])(
+  "rejects malformed --set %s",
+  (value) => {
+    expect(() => parseCommandline([program, "--set", "a=1", "--set", value], false)).toThrow(
+      /--set/,
+    );
+  },
+);
+
+test.each([
+  [electron, program, url],
+  [program, url],
+  [program, "--disable-gpu", url],
+  [program, "--", url],
+  [electron, program, "--disable-gpu", url],
+  [electron, "--", program, url],
+])("routes a secondary bare link from %s", (...argv) => {
+  expect(parseCommandline(argv, true).download).toBe(url);
+});
+
+test("waits for persistence before scheduling a restart or closing windows", async () => {
+  vi.clearAllMocks();
+  const gate = Promise.withResolvers<void>();
+  setRelaunchDrain(() => gate.promise);
+  try {
+    const done = relaunch();
+    expect(lifecycle.relaunch).not.toHaveBeenCalled();
+    expect(lifecycle.close).not.toHaveBeenCalled();
+    gate.resolve();
+    await done;
+    expect(lifecycle.relaunch).toHaveBeenCalledOnce();
+    expect(lifecycle.close).toHaveBeenCalledOnce();
+    setRelaunchDrain(() => Promise.reject(new Error("unsaved")));
+    await expect(relaunch()).rejects.toThrow("unsaved");
+    expect(lifecycle.relaunch).toHaveBeenCalledOnce();
+    expect(lifecycle.close).toHaveBeenCalledOnce();
+  } finally {
+    setRelaunchDrain();
+  }
+});

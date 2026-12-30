@@ -322,9 +322,15 @@ export interface IDeploymentMethod {
   getDeployedPath: (input: string) => string;
 
   /**
-   * test if the specified file is deployed through this methed
+   * Test if this method deployed the specified file.
+   * @param gameId The game whose deployment paths are being checked.
    * @param {string} installPath Vortex path where mods are installed from (source)
    * @param {string} dataPath game path where mods are installed to (destination)
    */
-  isDeployed: (installPath: string, dataPath: string, file: IDeployedFile) => PromiseLike<boolean>;
+  isDeployed: (
+    installPath: string,
+    dataPath: string,
+    file: IDeployedFile,
+    gameId?: string,
+  ) => PromiseLike<boolean>;
 }

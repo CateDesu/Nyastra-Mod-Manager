@@ -1,14 +1,16 @@
-import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmdirSync, rmSync } from "node:fs";
 import * as path from "path";
 import { pathToFileURL } from "url";
 
 import { getErrorMessageOrDefault, parseWebUrl, PROGRAM_NAME } from "@vortex/shared";
 import type { IWindow } from "@vortex/shared/state";
-import { app, ipcMain, screen, session, BrowserWindow } from "electron";
+import { app, dialog, ipcMain, screen, session, BrowserWindow } from "electron";
 
+import { BrowserDownloads } from "./browserDownloads";
 import { isQuitting, terminate, terminateAsync } from "./errorHandling";
 import { reportCrash } from "./errorReporting";
 import { getVortexPath } from "./getVortexPath";
+import { betterIpcMain } from "./ipc";
 import { log } from "./logging";
 import Debouncer from "./NodeDebouncer";
 import { openUrl } from "./open";
@@ -70,7 +72,14 @@ function isEnvSet(key: string): boolean {
   return value === "true" || value === "yes" || value === "1";
 }
 
+export type SecondaryAction = { url: string; install: boolean } | { archive: string };
+
 class MainWindow {
+  private mArgumentsReady = false;
+  private mDrainReady = false;
+  private mCloseDrain?: Promise<void>;
+  private mDrainId = 0;
+  private mBrowserDownloads = new BrowserDownloads();
   private mWindow: Electron.BrowserWindow | null = null;
   // timers used to prevent window resize/move from constantly causing writes to the
   // store
@@ -89,7 +98,11 @@ class MainWindow {
    * @param inspector - Whether to open dev tools
    * @param windowSettings - Optional initial window settings (from persistence)
    */
-  constructor(inspector: boolean, windowSettings?: IWindow) {
+  constructor(
+    inspector: boolean,
+    windowSettings?: IWindow,
+    private mSecondaryActions: SecondaryAction[] = [],
+  ) {
     this.mInspector = inspector === true;
     this.mInitialWindowSettings = windowSettings ?? null;
 
@@ -125,6 +138,51 @@ class MainWindow {
     }
 
     this.mWindow = new BrowserWindow(this.getWindowSettings(this.mInitialWindowSettings));
+
+    const contents = this.mWindow.webContents;
+    const downloads = this.mBrowserDownloads;
+    let generation = 0;
+    const abandon = () => {
+      generation++;
+      downloads.abandon();
+    };
+    contents.on("did-navigate", abandon);
+    contents.on("render-process-gone", abandon);
+    contents.on("destroyed", abandon);
+    contents.ipc.on("browser-download:subscribe", (event, id: string) => {
+      if (event.senderFrame === contents.mainFrame) downloads.subscribe(id);
+    });
+    contents.ipc.on("browser-download:unsubscribe", (event, id: string) => {
+      if (event.senderFrame === contents.mainFrame) downloads.unsubscribe(id);
+    });
+    contents.ipc.handle("browser-download:claim", (event, id: string) => {
+      if (event.senderFrame !== contents.mainFrame || this.mCloseDrain)
+        throw new Error("Browser download unavailable");
+      return downloads.claim(id);
+    });
+    contents.ipc.handle("browser-download:release", (event, id: string) => {
+      if (event.senderFrame === contents.mainFrame) downloads.release(id);
+    });
+    contents.ipc.on("browser-download:discard", (event, id: string) => {
+      if (event.senderFrame === contents.mainFrame) downloads.discard(id);
+    });
+    const resetListeners = () => {
+      this.mArgumentsReady = false;
+      this.mDrainReady = false;
+    };
+    contents.on("did-start-navigation", (event) => {
+      if (event.isMainFrame && !event.isSameDocument) resetListeners();
+    });
+    contents.on("render-process-gone", resetListeners);
+    contents.on("destroyed", resetListeners);
+    contents.ipc.on("arguments:ready", (event) => {
+      if (event.senderFrame !== contents.mainFrame) return;
+      this.mArgumentsReady = true;
+      this.flushArguments();
+    });
+    contents.ipc.on("persist:ready", (event) => {
+      if (event.senderFrame === contents.mainFrame) this.mDrainReady = true;
+    });
 
     this.mWindow
       .loadURL(pathToFileURL(path.join(getVortexPath("base"), "index.html")).href)
@@ -239,7 +297,11 @@ class MainWindow {
       log("error", "failed to load page", { code, description, url });
     });
 
-    const signalUrl = (item: Electron.DownloadItem, temporaryId?: string) => {
+    const signalUrl = (
+      item: Electron.DownloadItem,
+      subscriber: string | undefined,
+      temporaryId?: string,
+    ) => {
       if (this.mWindow && !this.mWindow.isDestroyed()) {
         try {
           this.mWindow.webContents.send(
@@ -247,11 +309,14 @@ class MainWindow {
             item.getURL(),
             item.getFilename(),
             temporaryId,
+            subscriber,
           );
+          return true;
         } catch (err) {
           log("warn", "starting download failed", err);
         }
       }
+      return false;
     };
 
     const onBeforeSendHeaders = (
@@ -271,6 +336,7 @@ class MainWindow {
     const onWillDownload = (event: Electron.Event, item: Electron.DownloadItem) => {
       // unfortunately we have to deal with these events in the main process even though
       // we'll do the work in the renderer
+      const subscriber = downloads.currentSubscriber;
       if (item.getURL().startsWith("blob:")) {
         let directory: string;
         try {
@@ -280,10 +346,26 @@ class MainWindow {
           log("warn", "could not prepare temporary browser download", err);
           return;
         }
+        const started = generation;
         item.setSavePath(path.join(directory, "download"));
         item.once("done", (_event, state) => {
           if (state === "completed") {
-            signalUrl(item, path.basename(directory));
+            try {
+              const id = downloads.offer(directory);
+              if (
+                generation !== started ||
+                (subscriber !== undefined && subscriber !== downloads.currentSubscriber) ||
+                !signalUrl(item, subscriber, id)
+              )
+                downloads.discard(id);
+            } catch (error) {
+              try {
+                rmdirSync(directory);
+              } catch {
+                // Keep any unrecognized files.
+              }
+              log("warn", "Browser download disappeared before handoff", error);
+            }
           } else {
             try {
               rmSync(directory, { recursive: true, force: true });
@@ -294,7 +376,7 @@ class MainWindow {
         });
       } else {
         event.preventDefault();
-        signalUrl(item);
+        signalUrl(item, subscriber);
       }
     };
 
@@ -319,6 +401,7 @@ class MainWindow {
         ? attachSessionHandlers(webviewSession)
         : () => undefined;
     this.mWindow.once("closed", () => {
+      abandon();
       detachMainSession();
       detachWebviewSession();
     });
@@ -442,30 +525,37 @@ class MainWindow {
     }
   }
 
-  public sendExternalURL(url: string, install: boolean) {
-    if (this.mWindow !== null) {
+  public flushArguments(): void {
+    while (this.mArgumentsReady && this.mWindow && this.mSecondaryActions.length) {
+      const action = this.mSecondaryActions[0]!;
       try {
-        this.mWindow.webContents.send("external-url", url, undefined, install);
+        const owner = this.mWindow.webContents;
+        if ("archive" in action) owner.send("install-archive", action.archive);
+        else owner.send("external-url", action.url, undefined, action.install);
+        this.mSecondaryActions.shift();
       } catch (err) {
-        log("error", "failed to send external url", {
-          url,
-          error: getErrorMessageOrDefault(err),
-        });
+        this.mArgumentsReady = false;
+        log("error", "Could not deliver secondary arguments", err);
       }
     }
   }
 
-  public installModFromArchive(archivePath: string) {
-    if (this.mWindow != null) {
-      try {
-        this.mWindow.webContents.send("install-archive", archivePath);
-      } catch (err) {
-        log("error", "failed to send install-archive", {
-          archivePath,
-          error: getErrorMessageOrDefault(err),
-        });
-      }
-    }
+  public async prepareClose(): Promise<void> {
+    if (!this.mWindow || !this.mDrainReady) return;
+    const contents = this.mWindow.webContents;
+    this.mCloseDrain ??= this.mBrowserDownloads
+      .waitForMoves()
+      .then(() => {
+        if (!this.mDrainReady) throw new Error("The renderer changed while closing");
+        return betterIpcMain.callback("persist:drain", contents, 0, ++this.mDrainId);
+      })
+      .then(() => {
+        this.mDrainReady = false;
+      })
+      .finally(() => {
+        this.mCloseDrain = undefined;
+      });
+    await this.mCloseDrain;
   }
 
   public getHandle(): Electron.BrowserWindow | null {
@@ -516,8 +606,17 @@ class MainWindow {
       return;
     }
 
-    this.mWindow.on("close", () => {
-      if (this.mWindow === null) {
+    this.mWindow.on("close", (event) => {
+      if (this.mWindow === null) return;
+      if (this.mDrainReady) {
+        event.preventDefault();
+        if (!this.mCloseDrain) {
+          void this.prepareClose()
+            .then(() => this.mWindow?.close())
+            .catch((error) =>
+              dialog.showErrorBox("Could not save changes before closing", String(error)),
+            );
+        }
         return;
       }
       // Capture the renderer PID so Application.waitForRendererExit can wait

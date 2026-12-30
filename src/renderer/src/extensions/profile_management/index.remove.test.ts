@@ -56,7 +56,7 @@ it("allows a retained profile to sync again after Stop Managing fails to remove 
   const failure = Object.assign(new Error("fixture removal denied"), { code: "EACCES" });
   const fault = vi.spyOn(fs, "removeAsync").mockImplementationOnce(() => Bluebird.reject(failure));
   await unmanage("game");
-  expect(purgeMods).toHaveBeenCalledWith(h.api, "game", true);
+  expect(purgeMods).toHaveBeenCalledWith(h.api, "game", true, true);
   expect(h.errorNotifications).toEqual([
     expect.objectContaining({ title: "Failed to remove profile", message: failure }),
   ]);

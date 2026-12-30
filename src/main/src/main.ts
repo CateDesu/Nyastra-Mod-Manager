@@ -24,7 +24,6 @@ if (process.send) {
 
 import { setDefaultResultOrder } from "node:dns";
 import { mkdirSync } from "node:fs";
-import { stat } from "node:fs/promises";
 import path from "node:path";
 import os from "os";
 
@@ -238,14 +237,6 @@ async function main(): Promise<void> {
     return;
   }
 
-  // async code only allowed from here on out
-
-  try {
-    await stat(getVortexPath("userData"));
-  } catch {
-    // no-op
-  }
-
   if (
     process.env.NODE_ENV === "development" &&
     !app.commandLine.hasSwitch("remote-debugging-port")
@@ -263,6 +254,7 @@ async function main(): Promise<void> {
     /** ignored */
   }
 
+  // Register second-instance handling before yielding to Electron.
   new Application(mainArgs);
 }
 

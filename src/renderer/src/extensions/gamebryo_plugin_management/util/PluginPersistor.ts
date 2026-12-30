@@ -86,6 +86,7 @@ class PluginPersistor implements IPersistor {
   private mLastWriteTime: Date = new Date();
   private mSerializing: boolean = false;
   private mSerializeScheduled: boolean = false;
+  private mWriteFailure?: Error;
   private mSerializeQueue: Promise<void> = Promise.resolve();
 
   // "dynamic" plugins for which we store a load order (excluding native)
@@ -128,6 +129,7 @@ class PluginPersistor implements IPersistor {
           this.mPluginFormat = undefined;
           this.mNativePlugins = undefined;
           this.mLoaded = false;
+          this.mWriteFailure = undefined;
           this.mExternalChoicePending = false;
           this.mWritten = undefined;
           let prom = Promise.resolve();
@@ -414,6 +416,18 @@ class PluginPersistor implements IPersistor {
     return this.mSerializeQueue;
   }
 
+  public async flush(): Promise<void> {
+    if (this.mWriteFailure && !this.mSerializeScheduled) await this.serialize();
+    let current: Promise<void>;
+    do {
+      current = this.mSerializeQueue;
+      await current;
+    } while (current !== this.mSerializeQueue);
+    if (this.mExternalChoicePending)
+      throw new Error("Resolve the plugin file conflict before closing");
+    if (this.mWriteFailure) throw this.mWriteFailure;
+  }
+
   private serialize(): Promise<void> {
     if (!this.mLoaded) {
       // this happens during initialization, when the persistor is initially created
@@ -428,11 +442,13 @@ class PluginPersistor implements IPersistor {
       // ensure we don't try to concurrently write the files
       void this.enqueue(async () => {
         await delayed(SERIALIZE_DELAY_MS);
+        this.mSerializeScheduled = false;
         try {
           await this.doSerialize();
         } catch (err) {
           // a write failure is already reported, so this is our own mistake
-          this.recordFailure("failed to serialize plugin list", unknownToError(err));
+          this.mWriteFailure = unknownToError(err);
+          this.recordFailure("failed to serialize plugin list", this.mWriteFailure);
         }
       });
     }
@@ -485,9 +501,11 @@ class PluginPersistor implements IPersistor {
     return this.writeFiles(destPath, sorted)
       .then((writtenAt) => {
         this.mFailed = false;
+        this.mWriteFailure = undefined;
         this.mLastWriteTime = writtenAt;
       })
       .catch((err: unknown) => {
+        this.mWriteFailure = unknownToError(err);
         const code = getErrorCode(err);
         if (code === "EBUSY") {
           // the file is held by another process, quite possibly the game itself
@@ -835,6 +853,7 @@ class PluginPersistor implements IPersistor {
 
   private adoptParsed(newPlugins: IPluginMap) {
     this.mPlugins = newPlugins;
+    this.mWriteFailure = undefined;
     this.mLoaded = true;
     if (this.mResetCallback) {
       // reset() owns the retry counter and reports hydration failures

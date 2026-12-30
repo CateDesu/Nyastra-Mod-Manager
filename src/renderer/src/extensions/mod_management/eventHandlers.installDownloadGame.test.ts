@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -406,6 +407,45 @@ test("keeps the intended profile when the active profile switches while checking
   expect(isCurrentAttempt()).toBe(false);
 });
 
+test.each(["enriched", "removed", "replaced", "retired"])(
+  "local downloads keep their original profile and archive through validation and queueing: %s",
+  async (scenario) => {
+    const f = await fixture([ACTIVE]);
+    const id = f.download.id;
+    f.h.setState((state) => {
+      state.persistent.downloads.files[id].modInfo = {};
+      state.persistent.downloads.files[id].fileTime = 42;
+      state.persistent.profiles.second = makeProfile({ id: "second", gameId: ACTIVE });
+    });
+    f.h.api.genMd5Hash = () => Bluebird.resolve({ md5sum: "abcdef", numBytes: 16 });
+    const pending = f.start();
+    f.h.setState((state) => {
+      state.settings.profiles.activeProfileId = "second";
+      const row = state.persistent.downloads.files[id];
+      if (scenario === "removed") delete state.persistent.downloads.files[id];
+      if (scenario === "replaced") row.fileTime++;
+      if (scenario === "retired") state.persistent.profiles.other.pendingRemove = true;
+      if (scenario === "enriched") {
+        row.fileMD5 = "abcdef";
+        row.modInfo.nexus = { ids: { modId: 7, fileId: 9 } };
+      }
+    });
+    await pending;
+    if (scenario !== "enriched") {
+      expect(f.install).not.toHaveBeenCalled();
+      expect(f.callback).toHaveBeenCalledExactlyOnceWith(expect.any(UserCanceled), undefined);
+      return;
+    }
+    expect(f.install.mock.calls[0][4].downloadProfileId).toBe("other");
+    const ownsInstall = f.install.mock.calls[0][15];
+    expect(ownsInstall()).toBe(true);
+    f.h.setState((state) => {
+      state.persistent.downloads.files[id].fileMD5 = "replaced";
+    });
+    expect(ownsInstall()).toBe(false);
+  },
+);
+
 test("declines an explicit profile for a game that cannot use the archive", async () => {
   const f = await fixture();
 
@@ -579,73 +619,87 @@ installManagerTest(
   },
 );
 
-installManagerTest(
-  "a variant reinstall after a profile switch only disables the original profile's variant",
-  async ({ makeInstallManager }) => {
-    const f = await fixture([ACTIVE]);
-    const { manager } = makeInstallManager();
-    const staging = path.join(f.root, "staging");
-    manager["mGetInstallPath"] = () => staging;
-    const payload = path.join(f.root, "payload.txt");
-    await writeFile(payload, "installed variant");
-    await rm(f.archive);
-    await new SevenZip().add(f.archive, [payload]);
-    f.h.setState((s) => {
-      s.settings.mods.installPath[ACTIVE] = staging;
-      s.persistent.mods[ACTIVE] = {
-        original: makeMod({ id: "original", archiveId: f.download.id }),
-      };
-      s.persistent.profiles.unrelated = makeProfile({ id: "unrelated", gameId: TARGET });
-      s.settings.profiles.activeProfileId = "unrelated";
-      s.settings.profiles.lastActiveProfile[ACTIVE] = "other";
-      s.persistent.profiles.other.modState.original = { enabled: true, enabledTime: 1 };
-      s.persistent.profiles.second = makeProfile({
-        id: "second",
-        gameId: ACTIVE,
-        modState: { original: { enabled: true, enabledTime: 1 } },
-      });
-    });
-    f.h.api.withPrePost =
-      (_name, callback) =>
-      (...args) =>
-        Promise.resolve(callback(...args));
-    f.h.api.lookupModMeta = () => {
+for (const deferred of [false, true])
+  installManagerTest(
+    deferred
+      ? "a deferred version switch leaves both variants untouched until the callback"
+      : "a variant reinstall after a profile switch only disables the original profile's variant",
+    async ({ makeInstallManager }) => {
+      const f = await fixture([ACTIVE]);
+      const { manager } = makeInstallManager();
+      const staging = path.join(f.root, "staging");
+      manager["mGetInstallPath"] = () => staging;
+      const payload = path.join(f.root, "payload.txt");
+      await writeFile(payload, "installed variant");
+      await rm(f.archive);
+      await new SevenZip().add(f.archive, [payload]);
       f.h.setState((s) => {
-        s.settings.profiles.activeProfileId = "second";
+        s.settings.mods.installPath[ACTIVE] = staging;
+        s.persistent.mods[ACTIVE] = {
+          original: makeMod({ id: "original", archiveId: f.download.id }),
+        };
+        s.persistent.profiles.unrelated = makeProfile({ id: "unrelated", gameId: TARGET });
+        s.settings.profiles.activeProfileId = "unrelated";
+        s.settings.profiles.lastActiveProfile[ACTIVE] = "other";
+        s.persistent.profiles.other.modState.original = { enabled: true, enabledTime: 1 };
+        s.persistent.profiles.second = makeProfile({
+          id: "second",
+          gameId: ACTIVE,
+          modState: { original: { enabled: true, enabledTime: 1 } },
+        });
       });
-      return Bluebird.resolve([]);
-    };
-    vi.spyOn(f.h.api, "showDialog")
-      .mockResolvedValueOnce({ action: "Continue", input: { variant: true } })
-      .mockResolvedValueOnce({ action: "Continue", input: { variant: "new" } });
-    manager.addInstaller(
-      "copy",
-      0,
-      async () => ({ supported: true, requiredFiles: [] }),
-      async () => ({
-        instructions: [{ type: "copy", source: "payload.txt", destination: "payload.txt" }],
-      }),
-    );
+      f.h.api.withPrePost =
+        (_name, callback) =>
+        (...args) =>
+          Promise.resolve(callback(...args));
+      f.h.api.lookupModMeta = () => {
+        f.h.setState((s) => {
+          s.settings.profiles.activeProfileId = "second";
+        });
+        return Bluebird.resolve([]);
+      };
+      vi.spyOn(f.h.api, "showDialog")
+        .mockResolvedValueOnce({ action: "Continue", input: { variant: true } })
+        .mockResolvedValueOnce({ action: "Continue", input: { variant: "new" } });
+      manager.addInstaller(
+        "copy",
+        0,
+        async () => ({ supported: true, requiredFiles: [] }),
+        async () => ({
+          instructions: [{ type: "copy", source: "payload.txt", destination: "payload.txt" }],
+        }),
+      );
 
-    const completed = vi.fn();
-    f.h.api.events.on("did-install-mod", completed);
-    await onStartInstallDownload(f.h.api, manager, f.download.id, {}, f.callback);
-    await Promise.all(manager["mRunningInstalls"].values());
+      const completed = vi.fn();
+      f.h.api.events.on("did-install-mod", completed);
+      await onStartInstallDownload(
+        f.h.api,
+        manager,
+        f.download.id,
+        deferred ? { allowAutoEnable: false } : {},
+        f.callback,
+      );
+      await Promise.all(manager["mRunningInstalls"].values());
 
-    expect(f.callback).toHaveBeenCalledExactlyOnceWith(null, "original+new");
-    expect(completed.mock.calls[0][4]).toBe("other");
-    expect(await readFile(path.join(staging, "original+new", "payload.txt"), "utf8")).toBe(
-      "installed variant",
-    );
-    const profiles = f.h.getState().persistent.profiles;
-    expect(profiles.other.modState.original.enabled).toBe(false);
-    expect(profiles.second.modState.original.enabled).toBe(true);
-    expect(profiles.other.modState["original+new"].enabled).toBe(true);
-    expect(profiles.second.modState["original+new"]).toBeUndefined();
-    expect(profiles.unrelated.modState["original+new"]).toBeUndefined();
-    expect(f.h.getState().persistent.mods[TARGET]?.["original+new"]).toBeUndefined();
-  },
-);
+      expect(f.callback).toHaveBeenCalledExactlyOnceWith(null, "original+new");
+      expect(completed.mock.calls[0][4]).toBe("other");
+      expect(await readFile(path.join(staging, "original+new", "payload.txt"), "utf8")).toBe(
+        "installed variant",
+      );
+      const profiles = f.h.getState().persistent.profiles;
+      if (deferred) {
+        expect(profiles.other.modState.original.enabled).toBe(true);
+        expect(profiles.other.modState["original+new"]).toBeUndefined();
+      } else {
+        expect(profiles.other.modState.original.enabled).toBe(false);
+        expect(profiles.other.modState["original+new"].enabled).toBe(true);
+      }
+      expect(profiles.second.modState.original.enabled).toBe(true);
+      expect(profiles.second.modState["original+new"]).toBeUndefined();
+      expect(profiles.unrelated.modState["original+new"]).toBeUndefined();
+      expect(f.h.getState().persistent.mods[TARGET]?.["original+new"]).toBeUndefined();
+    },
+  );
 
 test.each([
   ["site", ACTIVE],
@@ -682,3 +736,167 @@ test.each(["neverwinter", "nwn"])("routes %s to the managed enhanced edition", a
   expect(f.install.mock.calls[0][8]).toBe("nwnee");
   expect(f.install.mock.calls[0][4].downloadProfileId).toBe("target");
 });
+
+installManagerTest(
+  "a local file replaced while waiting in the install queue never reaches the installer",
+  async ({ makeInstallManager }) => {
+    const f = await fixture([ACTIVE]);
+    const id = f.download.id;
+    f.h.setState((s) => {
+      s.persistent.downloads.files[id].modInfo = {};
+    });
+    const { manager } = makeInstallManager();
+    manager["mGetInstallPath"] = () => path.join(f.root, "staging");
+    let release!: () => void;
+    manager["mRunningInstalls"].set(
+      id,
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    try {
+      await onStartInstallDownload(f.h.api, manager, id, {}, f.callback);
+      expect(f.callback).not.toHaveBeenCalled();
+      await rm(f.archive);
+      await writeFile(f.archive, "replaced archive");
+    } finally {
+      release();
+      await Promise.all(manager["mRunningInstalls"].values());
+    }
+    expect(f.callback).toHaveBeenCalledExactlyOnceWith(expect.any(ProcessCanceled), null);
+    expect(f.emitAndAwait).not.toHaveBeenCalled();
+    expect(manager.getActiveInstallations()).toEqual([]);
+    expect(await readFile(f.archive, "utf8")).toBe("replaced archive");
+  },
+);
+
+test.each(["delay", "known hash"])(
+  "rejects a same-game local archive replacement during %s",
+  async (timing) => {
+    const f = await fixture([ACTIVE]);
+    f.h.setState((s) => {
+      const row = s.persistent.downloads.files[f.download.id];
+      row.modInfo = {};
+      if (timing === "known hash") row.fileMD5 = "expected";
+    });
+    const hash = vi.fn(() => Bluebird.resolve({ md5sum: "different", numBytes: 16 }));
+    f.h.api.genMd5Hash = hash;
+    const pending = f.start();
+    if (timing === "delay") {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await rm(f.archive);
+      await writeFile(f.archive, "replaced archive");
+    }
+    await pending;
+    expect(hash).toHaveBeenCalledTimes(timing === "known hash" ? 1 : 0);
+    expect(f.install).not.toHaveBeenCalled();
+    expect(f.callback).toHaveBeenCalledExactlyOnceWith(expect.any(DataInvalid), undefined);
+  },
+);
+
+for (const route of ["direct", "dependency"]) {
+  for (const matches of [true, false]) {
+    installManagerTest(
+      `${route} verifies a late ${matches ? "matching" : "mismatched"} hash before extraction`,
+      async ({ makeInstallManager }) => {
+        const f = await fixture([ACTIVE]);
+        const { manager } = makeInstallManager();
+        const id = f.download.id;
+        const staging = path.join(f.root, "staging");
+        manager["mGetInstallPath"] = () => staging;
+        const payload = path.join(f.root, "payload.txt");
+        await writeFile(payload, "selected bytes");
+        await rm(f.archive);
+        await new SevenZip().add(f.archive, [payload]);
+        const bytes = await readFile(f.archive);
+        const digest = (data: Buffer) => createHash("md5").update(data).digest("hex");
+        f.h.setState((s) => {
+          s.settings.mods.installPath[ACTIVE] = staging;
+          s.persistent.downloads.files[id].modInfo = {};
+          s.persistent.downloads.files[id].size = bytes.length;
+        });
+        f.h.api.withPrePost =
+          (_event, cb) =>
+          (...args) =>
+            Promise.resolve(cb(...args));
+        f.h.api.lookupModMeta = () => Bluebird.resolve([]);
+        const hash = vi.fn((file: string) =>
+          Bluebird.resolve(readFile(file)).then((buffer) => ({
+            md5sum: digest(buffer),
+            numBytes: buffer.length,
+          })),
+        );
+        f.h.api.genMd5Hash = hash;
+        const extract = vi.spyOn(manager as any, "extractWithRetry");
+        manager.addInstaller(
+          "fixture",
+          0,
+          async () => ({ supported: true, requiredFiles: [] }),
+          async () => ({
+            instructions: [{ type: "copy", source: "payload.txt", destination: "payload.txt" }],
+          }),
+        );
+        let release!: () => void;
+        manager["mRunningInstalls"].set(
+          id,
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+        );
+        let result: Promise<string>;
+        try {
+          if (route === "direct") {
+            result = new Promise<string>((resolve, reject) => {
+              void onStartInstallDownload(f.h.api, manager, id, {}, (error, modId) =>
+                error ? reject(error) : resolve(modId),
+              ).catch(reject);
+            });
+          } else {
+            const archive = manager["captureDependencyArchive"](f.h.api, id);
+            await archive.verify();
+            f.h.setState((s) => {
+              s.persistent.downloads.files[id].fileMD5 = digest(
+                matches ? bytes : Buffer.from("earlier bytes"),
+              );
+            });
+            result = manager["installModAsync"](
+              { gameId: ACTIVE },
+              f.h.api,
+              id,
+              {},
+              undefined,
+              ACTIVE,
+              true,
+              undefined,
+              undefined,
+              undefined,
+              archive,
+            );
+          }
+          await vi.waitFor(() => expect(manager.getActiveInstallations()).toHaveLength(1));
+          if (route === "direct")
+            f.h.setState((s) => {
+              s.persistent.downloads.files[id].fileMD5 = digest(
+                matches ? bytes : Buffer.from("earlier bytes"),
+              );
+            });
+          release();
+          if (matches) {
+            const modId = await result;
+            expect(await readFile(path.join(staging, modId, "payload.txt"), "utf8")).toBe(
+              "selected bytes",
+            );
+            expect(extract).toHaveBeenCalledOnce();
+          } else {
+            await expect(result).rejects.toThrow("does not match");
+            expect(extract).not.toHaveBeenCalled();
+          }
+          expect(hash).toHaveBeenCalledExactlyOnceWith(f.archive);
+        } finally {
+          release();
+          await Promise.allSettled(manager["mRunningInstalls"].values());
+        }
+      },
+    );
+  }
+}

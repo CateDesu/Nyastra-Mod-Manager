@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -67,6 +67,11 @@ for (const owner of ["ordinary", "undefined"]) {
           }),
         }),
       });
+      h.setState((state) => {
+        state.settings.downloads.path = archiveRoot;
+      });
+      await mkdir(path.join(archiveRoot, "skyrimse"));
+      await writeFile(path.join(archiveRoot, "skyrimse", download.localPath), Buffer.alloc(100));
       Object.assign(h.api, { lookupModReference: async () => [], lookupModMeta: async () => [] });
       let release!: () => void;
       const gate = new Promise<void>((resolve) => {

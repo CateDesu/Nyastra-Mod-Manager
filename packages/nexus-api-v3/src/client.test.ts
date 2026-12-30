@@ -46,6 +46,16 @@ beforeEach(() => {
 });
 
 describe("auth headers", () => {
+  it("sends the supplied program identity on upload requests", async () => {
+    mockData({ id: "upload-1" });
+    await makeClient({ application: { name: "Fixture", version: "1.2.3" } }).createUpload(
+      1024,
+      "file.zip",
+    );
+    expect(lastRequest().headers.get("Application-Name")).toBe("Fixture");
+    expect(lastRequest().headers.get("Application-Version")).toBe("1.2.3");
+  });
+
   it("sends the apikey header when apiKey is provided", async () => {
     mockData({ id: "upload-1" });
     await makeClient({ apiKey: "my-api-key" }).createUpload(1024, "file.zip");

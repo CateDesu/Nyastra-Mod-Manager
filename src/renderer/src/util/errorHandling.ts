@@ -9,12 +9,10 @@ import type PromiseBB from "bluebird";
 import type { BrowserWindow } from "electron";
 import * as fs from "fs-extra";
 import I18next from "i18next";
-import * as semver from "semver";
 import {} from "uuid";
 
-import { hasPersistentWithNexus } from "../extensions/nexus_integration/guards";
 import { isTelemetryEnabled } from "../telemetry/selectors";
-import type { IErrorOptions, IExtensionApi, IState } from "../types/api";
+import type { IErrorOptions, IState } from "../types/api";
 import type { IError } from "../types/IError";
 import { getApplication } from "./application";
 import { UserCanceled } from "./CustomErrors";
@@ -23,7 +21,7 @@ import getVortexPath from "./getVortexPath";
 import { fallbackTFunc } from "./i18n";
 import { isContributed } from "./isContributed";
 import { log } from "./log";
-import { flatten, getAllPropertyNames, spawnSelf } from "./util";
+import { flatten, getAllPropertyNames } from "./util";
 
 // Async dialog helpers for cross-process compatibility
 const showMessageBox = async (
@@ -62,35 +60,13 @@ export function createErrorReport(
       consentGiven,
     }),
   );
-  spawnSelf(["--report", reportPath]);
 }
 
-let outdated: boolean = false;
 let errorIgnored: boolean = false;
 
-export function setOutdated(api: IExtensionApi) {
-  if (process.env.NODE_ENV === "development") {
-    return;
-  }
-  const state = api.getState();
-  const version = getApplication().version;
-  if (hasPersistentWithNexus(state.persistent)) {
-    if (state.persistent.nexus?.newestVersion !== undefined) {
-      try {
-        outdated = semver.lt(version, state.persistent.nexus.newestVersion ?? "0.0.0");
-      } catch (err) {
-        // not really a big issue
-        log("warn", "failed to update outdated status", err);
-      }
-    }
-    api.onStateChange?.<string>(["persistent", "nexus", "newestVersion"], (prev, next) => {
-      outdated = semver.lt(version, next ?? "0.0.0");
-    });
-  }
-}
-
+// Kept for the extension API. The Linux updater does not set a global outdated flag.
 export function isOutdated(): boolean {
-  return outdated;
+  return false;
 }
 
 export function didIgnoreError(): boolean {
@@ -131,23 +107,11 @@ export function getVisibleWindow(win?: BrowserWindow | null): BrowserWindow | nu
   return win !== null && !win.isDestroyed() && win.isVisible() ? win : null;
 }
 
-async function showTerminateError(
-  error: IError,
-  state: IState | undefined,
-  source: string | undefined,
-  allowReport: boolean | undefined,
-  withDetails: boolean,
-): Promise<boolean> {
+async function showTerminateError(error: IError, withDetails: boolean): Promise<boolean> {
   const buttons = ["Ignore", "Quit"];
   if (!withDetails) {
     buttons.unshift("Show Details");
   }
-  if (allowReport !== false && !outdated && !errorIgnored) {
-    buttons.push("Report and Quit");
-  }
-
-  const contextNow = { ...globalContext };
-
   let detail: string | undefined = error.details;
   if (withDetails) {
     detail = error.stack || "";
@@ -172,10 +136,7 @@ async function showTerminateError(
     noLink: true,
   });
 
-  if (buttons[result.response] === "Report and Quit") {
-    // Report
-    createErrorReport("Crash", error, contextNow, state, source);
-  } else if (buttons[result.response] === "Ignore") {
+  if (buttons[result.response] === "Ignore") {
     // Ignore
     result = await showMessageBox({
       type: "error",
@@ -192,7 +153,7 @@ async function showTerminateError(
       return true;
     }
   } else if (buttons[result.response] === "Show Details") {
-    return showTerminateError(error, state, source, allowReport, true);
+    return showTerminateError(error, true);
   }
   return false;
 }
@@ -226,18 +187,16 @@ export function resolveAllowReport(error: IError, allowReport?: boolean): boolea
  */
 export function terminate(
   error: IError,
-  state: IState | undefined,
-  allowReport?: boolean,
-  source?: string,
+  _state: IState | undefined,
+  _allowReport?: boolean,
+  _source?: string,
 ) {
-  allowReport = resolveAllowReport(error, allowReport);
-
   log("error", "unrecoverable error", { error, process: process.type });
 
   // Use an async IIFE to handle the async dialog calls
   void (async () => {
     try {
-      if (await showTerminateError(error, state, source, allowReport, false)) {
+      if (await showTerminateError(error, false)) {
         // ignored
         return;
       }

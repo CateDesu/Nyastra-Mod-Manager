@@ -23,7 +23,7 @@ beforeEach(() => {
   executable = path.join(root, "Astra's $ Linux.AppImage");
   fs.writeFileSync(
     executable,
-    '#!/usr/bin/env node\nif(process.env.APPIMAGE || process.env.APPDIR) process.exit(1);require("node:fs").writeFileSync(process.env.NYASTRA_LAUNCH_RECORD, JSON.stringify(process.argv.slice(2)));\n',
+    '#!/usr/bin/env node\nif(process.env.APPIMAGE || process.env.APPDIR || process.env.ELECTRON_RUN_AS_NODE || process.env.NODE_OPTIONS) process.exit(1);require("node:fs").writeFileSync(process.env.NYASTRA_LAUNCH_RECORD, JSON.stringify(process.argv.slice(2)));\n',
     { mode: 0o755 },
   );
   appPath = path.join(root, "app.asar");
@@ -90,7 +90,12 @@ describe("Linux package download-link registration", () => {
     const record = path.join(root, "record.json"),
       url = "nxm://re9/mods/1/files/2?key=AbC%2BDef&expires=42";
     const run = spawnSync("sh", [wrapper, url], {
-      env: { ...process.env, NYASTRA_LAUNCH_RECORD: record },
+      env: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: "1",
+        NODE_OPTIONS: "--no-warnings",
+        NYASTRA_LAUNCH_RECORD: record,
+      },
     });
     expect(run.status).toBe(0);
     expect(JSON.parse(fs.readFileSync(record, "utf8"))).toEqual(["--download", url]);

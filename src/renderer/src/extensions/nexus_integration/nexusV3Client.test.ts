@@ -1,4 +1,5 @@
 import { V3ApiError } from "@vortex/nexus-api-v3";
+import { PROGRAM_NAME } from "@vortex/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import type { IExtensionApi } from "@/types/IExtensionContext";
@@ -6,6 +7,10 @@ import type { IExtensionApi } from "@/types/IExtensionContext";
 import { createVortexNexusV3Client } from "./nexusV3Client";
 import { getAccessToken } from "./util/oauthSession";
 
+// Exercise the workspace client even before its distribution is rebuilt.
+vi.mock("@vortex/nexus-api-v3", () =>
+  vi.importActual("../../../../../packages/nexus-api-v3/src/index"),
+);
 vi.mock("../../util/application", () => ({ getApplication: () => ({ version: "0.0.0-test" }) }));
 vi.mock("./util/oauthSession", () => ({ getAccessToken: vi.fn() }));
 
@@ -71,6 +76,11 @@ describe("createVortexNexusV3Client oauth", () => {
     expect(getToken).toHaveBeenNthCalledWith(2, api, "expired");
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(sentRequest(1).headers.get("Authorization")).toBe("Bearer renewed");
+    for (const request of [sentRequest(0), sentRequest(1)]) {
+      expect(request.headers.get("Application-Name")).toBe(PROGRAM_NAME);
+      expect(request.headers.get("Application-Version")).toBe("0.0.0-test");
+      expect(request.headers.get("User-Agent")).toBe(`${PROGRAM_NAME}/0.0.0-test`);
+    }
     // the retry carries the original body
     await expect(sentRequest(1).text()).resolves.toEqual(await sentRequest(0).text());
   });

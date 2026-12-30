@@ -153,6 +153,7 @@ export class NxmProtocol {
   /** Registered as the download protocol handler for the nxm scheme. */
   readonly resolve = async (input: string): Promise<IResolvedURL> => {
     const url = new NXMUrl(input);
+    url.assertSupportedCollection();
 
     const cached = userInfo(this.#api.getState());
     if (url.userId !== undefined && url.userId !== cached?.userId) {
@@ -212,6 +213,7 @@ export class NxmProtocol {
     let nxmUrl: NXMUrl;
     try {
       nxmUrl = new NXMUrl(url);
+      nxmUrl.assertSupportedCollection();
 
       const state = this.#api.getState();
 

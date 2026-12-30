@@ -1,9 +1,12 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import type { IParameters } from "@vortex/shared/cli";
 import { beforeEach, expect, test, vi } from "vitest";
 
-import { filterArgs, parseCommandline, relaunch } from "./cli";
+import { filterArgs, parseCommandline, relaunch, resolveUserData } from "./cli";
+import { getVortexPath } from "./getVortexPath";
 
 const lifecycle = vi.hoisted(() => ({
   relaunch: vi.fn<(options: { args: string[] }) => void>(),
@@ -13,7 +16,7 @@ vi.mock("electron", () => ({
   app: { name: "Nyastra test", getVersion: () => "2.9.2", relaunch: lifecycle.relaunch },
   BrowserWindow: { getAllWindows: () => [{ close: lifecycle.close }] },
 }));
-vi.mock("./getVortexPath", () => ({ getVortexPath: () => "/unused-startup-fixture" }));
+vi.mock("./getVortexPath", () => ({ getVortexPath: vi.fn(() => "/unused-startup-fixture") }));
 vi.mock("./logging", () => ({ log: vi.fn<(...args: unknown[]) => void>() }));
 
 const url = "nxm://fixture/mods/1/files/2";
@@ -22,11 +25,11 @@ const sourceProgram = "/fixture/source program";
 
 beforeEach(() => vi.clearAllMocks());
 
-function restart(argv: string[], extra?: string[]) {
+async function restart(argv: string[], extra?: string[]) {
   const original = process.argv;
   try {
     process.argv = argv;
-    relaunch(extra);
+    await relaunch(extra);
   } finally {
     process.argv = original;
   }
@@ -52,7 +55,7 @@ const actions: { option: string; key: keyof IParameters; value: string }[] = [
 for (const { option, key, value } of actions) {
   for (const attached of [false, true]) {
     for (const source of [false, true]) {
-      test(`restart consumes ${option} with attached=${attached} and source=${source}`, () => {
+      test(`restart consumes ${option} with attached=${attached} and source=${source}`, async () => {
         const executable = source ? "/fixture/electron" : "/fixture/nyastra-mod-manager";
         const prefix = source ? [sourceProgram] : [];
         const action = attached
@@ -62,7 +65,7 @@ for (const { option, key, value } of actions) {
         persistent.push("--inspector", "--max-memory", "8192", "--disable-gpu");
         const argv = [executable, ...prefix, ...action, ...persistent];
         expect(parseCommandline(argv, false)[key]).toBe(value);
-        const args = restart(argv);
+        const args = await restart(argv);
         expect(args).toEqual([...prefix, ...persistent]);
         const parsed = parseCommandline([executable, ...args], false);
         expect(parsed[key]).toBeUndefined();
@@ -75,10 +78,10 @@ for (const { option, key, value } of actions) {
 }
 
 for (const bare of [url, url.replace("nxm", "NXM")]) {
-  test(`restart consumes the bare ${bare} action without swallowing storage`, () => {
+  test(`restart consumes the bare ${bare} action without swallowing storage`, async () => {
     const argv = ["/fixture/nyastra-mod-manager", bare, "--user-data", storage];
     expect(parseCommandline(argv, false).download).toBe(bare);
-    const args = restart(argv);
+    const args = await restart(argv);
     expect(args).toEqual(["--user-data", storage]);
     const parsed = parseCommandline([argv[0] ?? "", ...args], false);
     expect(parsed.install).toBeUndefined();
@@ -95,7 +98,7 @@ for (const option of ["--user-data", "--max-memory", "--report", "--epic-auth-lo
   }
 }
 
-test("restart preserves unrelated switches and appends new actions exactly", () => {
+test("restart preserves unrelated switches and appends new actions exactly", async () => {
   const persistent = [
     sourceProgram,
     "--user-data",
@@ -105,7 +108,7 @@ test("restart preserves unrelated switches and appends new actions exactly", () 
     "--disable-gpu",
   ];
   const extra = ["--install", url, "--profile", "new-profile"];
-  const args = restart(["/fixture/electron", ...persistent], extra);
+  const args = await restart(["/fixture/electron", ...persistent], extra);
   expect(args).toEqual([...persistent, ...extra]);
   const parsed = parseCommandline(["/fixture/electron", ...args], false);
   expect(parsed.userData).toBe(storage);
@@ -129,14 +132,14 @@ for (const { raw, normalized, key } of epicOptions) {
   for (const option of [raw, normalized]) {
     for (const value of ["usual-account", "-iaccount", "--restore=literal-value"]) {
       for (const inline of [false, true]) {
-        test(`restart preserves Epic ${option} value ${value} with inline=${inline}`, () => {
+        test(`restart preserves Epic ${option} value ${value} with inline=${inline}`, async () => {
           const executable = "/fixture/nyastra-mod-manager";
           const epic = inline ? [`${option}=${value}`] : [option, value];
           const persistent = [...epic, "--user-data", storage, "--inspector"];
           const argv = [executable, ...persistent];
           const expected = { [key]: value, userData: storage, inspector: true };
           expect(parseCommandline(argv, false)).toMatchObject(expected);
-          const args = restart(argv);
+          const args = await restart(argv);
           expect(args).toEqual(persistent);
           expect(parseCommandline([executable, ...args], false)).toMatchObject(expected);
         });
@@ -160,7 +163,7 @@ for (const { raw, normalized, key } of epicOptions) {
 }
 
 for (const option of ["-EpicPortal", "--epic-portal"]) {
-  test(`restart keeps zero-arity ${option} while consuming the following action`, () => {
+  test(`restart keeps zero-arity ${option} while consuming the following action`, async () => {
     const executable = "/fixture/nyastra-mod-manager";
     const argv = [
       executable,
@@ -172,7 +175,7 @@ for (const option of ["-EpicPortal", "--epic-portal"]) {
     ];
     const first = parseCommandline(argv, false);
     expect(first).toMatchObject({ epicPortal: true, restore: "/fixture/backup.json" });
-    const args = restart(argv);
+    const args = await restart(argv);
     expect(args).toEqual([option, "--user-data", storage, "--inspector"]);
     const next = parseCommandline([executable, ...args], false);
     expect(next).toMatchObject({ epicPortal: true, userData: storage, inspector: true });
@@ -182,18 +185,38 @@ for (const option of ["-EpicPortal", "--epic-portal"]) {
 
 test.each([true, false])(
   "resolves relative profile paths before restarting with attached=%s",
-  (attached) => {
+  async (attached) => {
     const executable = "/fixture/nyastra-mod-manager";
     const expected = path.resolve("second profile");
     const cwd = vi.spyOn(process, "cwd").mockReturnValue("/fixture/runtime");
     try {
-      const args = restart([
+      const args = await restart([
         executable,
         ...(attached ? ["--user-data=./second profile"] : ["--user-data", "./second profile"]),
       ]);
       expect(parseCommandline([executable, ...args], false).userData).toBe(expected);
     } finally {
       cwd.mockRestore();
+    }
+  },
+);
+
+test.runIf(process.platform === "linux")(
+  "keeps new profiles out of managed runtimes through aliases",
+  () => {
+    const data = mkdtempSync(path.join(tmpdir(), "nyastra-cli-"));
+    const runtime = path.join(data, "nyastra-mod-manager/app");
+    const alias = path.join(data, "alias");
+    try {
+      mkdirSync(runtime, { recursive: true });
+      symlinkSync(runtime, alias);
+      vi.mocked(getVortexPath).mockReturnValue(data);
+      for (const value of [runtime, path.join(runtime, "profile"), path.join(alias, "new/profile")])
+        expect(() => resolveUserData(value)).toThrow(/outside the program runtime/);
+      expect(resolveUserData(runtime + "-data")).toBe(runtime + "-data");
+    } finally {
+      vi.mocked(getVortexPath).mockReturnValue("/unused-startup-fixture");
+      rmSync(data, { recursive: true, force: true });
     }
   },
 );

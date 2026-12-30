@@ -375,6 +375,8 @@ export interface Versions {
 
 /** API for renderer to communicate state changes to main for persistence */
 export interface PersistApi {
+  onDrain(handler: () => Promise<void>): () => void;
+  finalizeWrite(): Promise<void>;
   /**
    * Send diff operations to main process for persistence.
    * Called by the persistence middleware after each state change.
@@ -460,6 +462,11 @@ export interface AdaptorsApi {
 
 /** API for interacting with the DownloadManager in main */
 export interface DownloaderApi {
+  claimBrowserDownload(id: string): Promise<string>;
+  releaseBrowserDownload(id: string): Promise<void>;
+  onInvalidateCheckpoint(
+    handler: (downloadId: string, dest: string, keepPrefix: number) => Promise<void>,
+  ): () => void;
   /**
    * Enqueues a download. The caller must generate `collationId` and register
    * any resolve handler before calling this, so that the main-side resolve

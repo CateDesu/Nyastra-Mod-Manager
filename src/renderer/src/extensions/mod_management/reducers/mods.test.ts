@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 
 import { verify } from "../../../reducers/verify";
 import { makeMod } from "../../../test-utils/builders";
@@ -480,6 +480,20 @@ describe("verifiers: installationPath self-heal (GH#23363/#23355)", () => {
     ) as Record<string, Record<string, IMod>>; // keyed by gameId, then modId
 
     expect(result).toBe(state);
+  });
+
+  it("drops null game and mod containers without losing adjacent mods", () => {
+    const good = { installationPath: "good", state: null };
+    const report = vi.fn();
+    const result = verify(
+      "persistent.mods",
+      modsReducer.verifiers,
+      { broken: null, game: { broken: null, good } },
+      modsReducer.defaults,
+      report,
+    );
+    expect(result).toEqual({ game: { good } });
+    expect(report).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a mod whose state leaf went null", () => {

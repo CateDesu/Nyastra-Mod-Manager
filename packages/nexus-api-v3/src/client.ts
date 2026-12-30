@@ -9,8 +9,8 @@ import type {
 
 export interface NexusV3ClientOptions {
   baseUrl: string;
-  /** User-Agent header, e.g. `Vortex/1.2.3`. The caller supplies the app version. */
   userAgent?: string;
+  application?: { name: string; version: string };
   apiKey?: string;
   bearerToken?: string;
   middleware?: Middleware[];
@@ -30,6 +30,11 @@ function authHeaders(options: NexusV3ClientOptions): Record<string, string> {
 
   if (options.userAgent) {
     headers["User-Agent"] = options.userAgent;
+  }
+
+  if (options.application) {
+    headers["Application-Name"] = options.application.name;
+    headers["Application-Version"] = options.application.version;
   }
 
   if (options.bearerToken) {

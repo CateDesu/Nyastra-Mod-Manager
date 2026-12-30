@@ -22,6 +22,7 @@ export interface IInstallPhaseEntry {
   activeByPhase: Map<number, number>;
   deployedPhases: Set<number>;
   reQueueAttempted?: Map<number, number>;
+  deploymentFailure?: { phase: number; error: Error };
   deploymentPromises?: Map<number, IDeploymentDetails>;
   // set while a phase deployment is in progress, to hold off starting new installers
   isDeploying?: boolean;

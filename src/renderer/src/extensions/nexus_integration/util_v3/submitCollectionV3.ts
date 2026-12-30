@@ -65,14 +65,14 @@ async function submitCollection(
 
   // The session is presigned against these header values; they have to be sent
   // back verbatim on the transfer.
-  const headers = uploadHeadersFor(filename);
+  const storageHeaders = uploadHeadersFor(filename);
   const { onProgress, abortSignal } = options;
 
   if (fileSize <= MULTIPART_THRESHOLD) {
     const upload = await client.createUpload(fileSize, filename);
     uploadId = upload.id;
     await uploadFile(upload.presigned_url, assetFilePath, fileSize, {
-      headers,
+      headers: storageHeaders,
       onProgress,
       abortSignal,
     });
@@ -80,7 +80,7 @@ async function submitCollection(
     const multipart = await client.createMultipartUpload(fileSize, filename);
     uploadId = multipart.id;
     await uploadS3Multipart(multipart, assetFilePath, fileSize, {
-      headers,
+      headers: storageHeaders,
       onProgress,
       abortSignal,
     });

@@ -14,7 +14,7 @@ const releasesSchema = z.array(
     tag_name: z.string(),
     draft: z.boolean(),
     prerelease: z.boolean(),
-    assets: z.array(z.object({ name: z.string(), state: z.string() })),
+    assets: z.array(z.object({ name: z.string(), state: z.string(), size: z.number().optional() })),
   }),
 );
 const comparisonSchema = z.object({
@@ -90,6 +90,7 @@ async function check(
           return release.assets.some(
             (asset) =>
               asset.state === "uploaded" &&
+              (asset.size ?? 0) > 0 &&
               [version, formatProgramVersion(version)].some((name) =>
                 ["zip", "AppImage", "deb"].some(
                   (ext) => asset.name === `nyastra-${name}-linux-${installation.arch}.${ext}`,

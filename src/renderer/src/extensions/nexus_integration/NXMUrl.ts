@@ -68,12 +68,10 @@ class NXMUrl {
         throw new DataInvalid('invalid nxm url "' + input + '"');
       }
 
-      // TODO: legacy, drop after alpha phase
-      this.mCollectionId = parseInt(collMatches[1], 10);
-      if (collMatches[1].length < 6 && !isNaN(this.mCollectionId)) {
+      if (/^\d{1,5}$/.test(collMatches[1])) {
+        this.mCollectionId = parseInt(collMatches[1], 10);
         this.mRevisionId = parseInt(collMatches[2], 10);
       } else {
-        this.mCollectionId = undefined;
         this.mCollectionSlug = collMatches[1];
         if (collMatches[2] === "latest") {
           this.mRevisionNumber = -1;
@@ -142,6 +140,14 @@ class NXMUrl {
             revisionNumber: this.mRevisionNumber,
           }
         : null;
+  }
+
+  public assertSupportedCollection(): void {
+    if (this.type === "collection" && !this.collectionSlug) {
+      throw new DataInvalid(
+        "Legacy numeric collection links are unsupported. Get a new download link from the collection page on Nexus Mods.",
+      );
+    }
   }
 
   public get gameId(): string {
@@ -230,7 +236,8 @@ export function buildNXMCollectionUrl(
   slug: string,
   revisionNumber: number | string,
 ): string {
-  return `nxm://${domain}/collections/${slug}/revisions/${revisionNumber}`;
+  const revision = String(revisionNumber) === "-1" ? "latest" : revisionNumber;
+  return `nxm://${domain}/collections/${slug}/revisions/${revision}`;
 }
 
 /**

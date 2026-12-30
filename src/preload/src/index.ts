@@ -47,11 +47,15 @@ try {
     },
 
     persist: {
+      onDrain: (handler) => betterIpcRenderer.callback("persist:drain", handler),
+      finalizeWrite: () => betterIpcRenderer.invoke("persist:finalize"),
       sendDiff: (hive, operations) => betterIpcRenderer.send("persist:diff", hive, operations),
 
       // Queue final state synchronously before renderer teardown.
       sendDiffSync: (hive, operations) => {
-        ipcRenderer.sendSync("persist:diff-sync", hive, operations);
+        if (!ipcRenderer.sendSync("persist:diff-sync", hive, operations)) {
+          throw new Error("Could not queue persistence operations");
+        }
       },
 
       getHydration: () => betterIpcRenderer.invoke("persist:get-hydration"),
@@ -217,6 +221,8 @@ try {
     updates: { check: () => betterIpcRenderer.invoke("updater:check-linux") },
 
     downloader: {
+      claimBrowserDownload: (id) => ipcRenderer.invoke("browser-download:claim", id),
+      releaseBrowserDownload: (id) => ipcRenderer.invoke("browser-download:release", id),
       start: (dest, collationId, downloadId) =>
         betterIpcRenderer.invoke("download:start", dest, collationId, downloadId),
       pause: (downloadId) => betterIpcRenderer.invoke("download:pause", downloadId),
@@ -226,6 +232,10 @@ try {
       getStates: (downloadIds) => betterIpcRenderer.invoke("download:getStates", downloadIds),
       configure: (options) => betterIpcRenderer.invoke("download:configure", options),
       // Propagate failures immediately instead of waiting for the callback timeout.
+      onInvalidateCheckpoint: (handler) =>
+        betterIpcRenderer.callback("download:invalidate", (_id, downloadId, dest, keepPrefix) =>
+          handler(downloadId, dest, keepPrefix),
+        ),
       onResolve: (handler) => betterIpcRenderer.callback("download:resolve", handler),
     },
 

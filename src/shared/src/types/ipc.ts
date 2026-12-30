@@ -41,6 +41,7 @@ export interface DiffOperation {
 }
 
 export interface AppInitMetadata {
+  importedProfile?: boolean;
   /** Command line arguments */
   commandLine: Record<string, unknown>;
   /** Install type (regular installer or managed like Epic/MS Store) */
@@ -222,6 +223,8 @@ export interface CallbackChannels {
   "example:ping": (ping: string) => Promise<{ pong: string }>;
 
   "download:resolve": () => Promise<WireResolvedResource>;
+  "download:invalidate": (downloadId: string, dest: string, keepPrefix: number) => Promise<void>;
+  "persist:drain": () => Promise<void>;
 }
 
 export type MainCallbackChannels = {
@@ -371,6 +374,7 @@ export interface InvokeChannels {
   ) => Promise<{ hash: string; numBytes: number }>;
 
   // Persistence: Get all hydration data at startup (called once during init)
+  "persist:finalize": () => Promise<void>;
   "persist:get-hydration": () => Promise<Partial<PersistedState>>;
 
   // Dialog channels

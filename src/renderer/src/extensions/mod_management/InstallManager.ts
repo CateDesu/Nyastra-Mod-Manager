@@ -20,9 +20,18 @@ import * as _ from "lodash";
 import type { IHashResult, ILookupResult, IRule } from "modmeta-db";
 import Zip from "node-7z";
 import type * as Redux from "redux";
+import { batch } from "redux-act";
 import { generate as shortid } from "shortid";
 
 const ALLOWED_OVERRIDE_INSTRUCTION_TYPES = new Set(["copy", "mkdir", "setmodtype"]);
+
+function isOverrideFile(instruction: IInstruction): boolean {
+  return (
+    instruction.type === "copy" &&
+    path.basename((instruction.source ?? "").replace(/\\/g, "/")) ===
+      VORTEX_OVERRIDE_INSTRUCTIONS_FILENAME
+  );
+}
 
 function isConfinedPath(root: string, target: string, allowEqual: boolean): boolean {
   const rel = path.relative(root, target);
@@ -216,12 +225,7 @@ import {
   UserCanceled,
   ArchiveBrokenError,
 } from "../../util/CustomErrors";
-import {
-  createErrorReport,
-  didIgnoreError,
-  isOutdated,
-  withTrackedActivity,
-} from "../../util/errorHandling";
+import { withTrackedActivity } from "../../util/errorHandling";
 import * as fs from "../../util/fs";
 import type { TFunction } from "../../util/i18n";
 import { prettifyNodeErrorMessage } from "../../util/message";
@@ -241,7 +245,6 @@ import {
   isFilenameValid,
   isPathValid,
   setdefault,
-  toPromise,
   truthy,
   unique,
 } from "../../util/util";
@@ -252,6 +255,8 @@ import { resolveCategoryId } from "../category_management/util/retrieveCategoryP
 import { finishDownload } from "../download_management/actions/state";
 import type { IDownload } from "../download_management/types/IDownload";
 import {
+  archiveStorageGame,
+  captureDownloadIdentity,
   downloadArchivePath,
   MANAGED_ARCHIVE_KEY,
   removeArchiveFile,
@@ -276,7 +281,8 @@ import type { IModType } from "../gamemode_management/types/IModType";
 import { getGame } from "../gamemode_management/util/getGame";
 import NXMUrl from "../nexus_integration/NXMUrl";
 import { convertGameIdReverse } from "../nexus_integration/util/convertGameId";
-import { setModEnabled, setModsEnabled } from "../profile_management/actions/profiles";
+import { setModEnabled, setModsEnabled, setProfile } from "../profile_management/actions/profiles";
+import { setDeploymentNecessary } from "./actions/deployment";
 import {
   addModRule,
   removeModRule,
@@ -291,7 +297,7 @@ import {
   MIN_VARIANT_NAME,
   VORTEX_OVERRIDE_INSTRUCTIONS_FILENAME,
 } from "./constants";
-import InstallContext from "./InstallContext";
+import InstallContext, { dependencyOwnerKey } from "./InstallContext";
 import makeListInstaller from "./listInstaller";
 import deriveModInstallName from "./modIdManager";
 import { NotificationAggregator } from "./NotificationAggregator";
@@ -313,7 +319,9 @@ import gatherDependencies, {
 } from "./util/dependencies";
 import filterModInfo from "./util/filterModInfo";
 import { findModByRef } from "./util/findModByRef";
-import { InstallPhaseTracker, type IDeploymentDetails } from "./util/InstallPhaseTracker";
+import { captureInstallArchive } from "./util/installArchive";
+import { InstallPhaseTracker, type IInstallPhaseEntry } from "./util/InstallPhaseTracker";
+import { InstallStaging, stagingKey, StagingReservations } from "./util/InstallStaging";
 import { isFuzzyVersion } from "./util/isFuzzyVersion";
 import metaLookupMatch from "./util/metaLookupMatch";
 import modName, { renderModReference } from "./util/modName";
@@ -346,6 +354,16 @@ interface IActiveInstallation {
   callback: (error: Error, id: string) => void;
   startTime: number;
   baseName: string;
+  sourceModId?: string;
+  attempt?: IDependencyInstallAttempt;
+  waitingForPhase?: number;
+}
+
+interface IPhaseRequest {
+  profileId: string;
+  phase: number;
+  attempt: IDependencyInstallAttempt;
+  ready: () => boolean;
 }
 
 interface IInvalidInstruction {
@@ -480,7 +498,9 @@ function getReadyDownloadId(
 }
 
 function getModsByPhase(allMods: any[], phase: number): any[] {
-  return allMods.filter((mod: any) => (mod.phase ?? 0) === phase);
+  return allMods.filter(
+    (mod: any) => (mod.type === "recommends" ? OPTIONAL_PHASE : (mod.phase ?? 0)) === phase,
+  );
 }
 
 function findCollectionByDownload(
@@ -684,6 +704,14 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
+class GameDependencies {
+  public readonly attempts = new Map<string, IDependencyInstallAttempt>();
+  public readonly cancel: Record<string, () => void> = Object.create(null);
+  public readonly phases = new InstallPhaseTracker();
+  public readonly optionalDownloads = new Map<string, object>();
+  constructor(public readonly gameId: string) {}
+}
+
 interface IDependencyInstallAttempt {
   readonly sourceModId: string;
   readonly gameId: string;
@@ -693,6 +721,7 @@ interface IDependencyInstallAttempt {
   cancelDownloads?: () => void;
   finishGathering?: () => void;
   activityStarted?: boolean;
+  processingDownloads?: boolean;
   ready: boolean;
 }
 
@@ -709,8 +738,27 @@ class InstallManager {
   private mApi: IExtensionApi;
   private mInstallers: IModInstaller[] = [];
   private mGetInstallPath: (gameId: string) => string;
-  private mDependencyInstalls: { [modId: string]: () => void } = {};
-  private mDependencyAttempts = new Map<string, IDependencyInstallAttempt>();
+  private readonly mGameDependencies = new Map<string, GameDependencies>();
+
+  private dependencies(gameId?: string) {
+    if (gameId === undefined) {
+      const state = this.mApi.getState();
+      gameId = getCollectionActiveSession(state)?.gameId ?? activeGameId(state);
+    }
+    if (!this.mGameDependencies.has(gameId))
+      this.mGameDependencies.set(gameId, new GameDependencies(gameId));
+    return this.mGameDependencies.get(gameId);
+  }
+
+  private get mDependencyInstalls() {
+    return this.dependencies().cancel;
+  }
+  private get mDependencyAttempts() {
+    return this.dependencies().attempts;
+  }
+  private get mPhaseTracker() {
+    return this.dependencies().phases;
+  }
   private mBundledArchives = new WeakMap<IDependency, IBundledArchive>();
   private mNotificationAggregator: NotificationAggregator;
   private mNotificationAggregationTimeoutMS: number = 5000;
@@ -731,9 +779,19 @@ class InstallManager {
   // Tracks the currently active installations - can be used with debug functions
   //  to inspect the state of ongoing installations
   private mActiveInstalls: Map<string, IActiveInstallation> = new Map();
+  private readonly mCollectionInstallers = new WeakMap<object, IActiveInstallation>();
+  private readonly mPhaseRequests = new WeakMap<object, IPhaseRequest>();
+
+  public takePhaseRequest(callback: object, profileId: string) {
+    const request = this.mPhaseRequests.get(callback);
+    if (request?.profileId !== profileId) return undefined;
+    this.mPhaseRequests.delete(callback);
+    return request;
+  }
 
   // Keep retries behind the original operation, including its filesystem cleanup.
   private mRunningInstalls = new Map<string, Promise<void>>();
+  private mStagingReservations = new StagingReservations();
 
   // Installation paths (mod.installationPath) of mods that completed
   // installation or removal since the last deployment. Consumed (and cleared)
@@ -743,7 +801,7 @@ class InstallManager {
   // and in the update-via-replace flow a new mod can end up with id !=
   // installationPath (e.g. new mod id reusing the previous version's staging
   // folder), which would otherwise miss the auto-resolve filter.
-  private mRecentChangedPaths: Set<string> = new Set();
+  private mRecentChangedPaths = new Map<string, Set<string>>();
 
   // Tracks retry counts for failed dependency installations
   private mDependencyRetryCount: Map<string, number> = new Map();
@@ -828,17 +886,17 @@ class InstallManager {
       },
     );
 
-    api.onAsync("cancel-dependency-install", (modId: string) => {
-      this.mDependencyInstalls[modId]?.();
+    api.onAsync("cancel-dependency-install", (modId: string, gameId?: string) => {
+      const owners = gameId ? this.dependencies(gameId).cancel : this.mDependencyInstalls;
+      owners[modId]?.();
       return Promise.resolve();
     });
 
     api.onAsync("reset-dependency-installs", () => {
       // Cancel all dependency installs
-      Object.values(this.mDependencyInstalls).forEach((cancel) => cancel());
-
-      // Clear the dependency installs map
-      this.mDependencyInstalls = {};
+      for (const scope of this.mGameDependencies.values()) {
+        Object.values(scope.cancel).forEach((cancel) => cancel());
+      }
 
       this.mDependencyPipelineLimit = new ConcurrencyLimiter(10);
 
@@ -864,6 +922,7 @@ class InstallManager {
     downloadId: string,
     sourceModId?: string,
     bundledArchive?: IBundledArchive,
+    ownerGameId?: string,
   ): boolean {
     const state = api.getState();
     const download = state.persistent.downloads.files[downloadId];
@@ -881,13 +940,14 @@ class InstallManager {
       state,
       download,
       sourceModId,
-      this.mDependencyAttempts.get(sourceModId)?.gameId,
+      ownerGameId ?? this.mDependencyAttempts.get(sourceModId)?.gameId,
     );
     if (!collectionInfo) {
       return false;
     }
 
     const { collectionMod, matchingRule, gameId } = collectionInfo;
+    const scope = this.dependencies(gameId);
     const collectionId = collectionMod.id;
     if (process.env.NODE_ENV !== "production") {
       log("debug", "Found collection for download", {
@@ -896,10 +956,10 @@ class InstallManager {
       });
     }
 
-    const attempt = this.mDependencyAttempts.get(collectionId);
+    const attempt = scope.attempts.get(collectionId);
     if (attempt !== undefined && !attempt.ready) return false;
-    const isInstallingDependencies = !!this.mDependencyInstalls[collectionId];
-    const hasPhaseState = this.mPhaseTracker.has(collectionId);
+    const isInstallingDependencies = !!scope.cancel[collectionId];
+    const hasPhaseState = scope.phases.has(collectionId);
 
     if (!isInstallingDependencies && !hasPhaseState) {
       log(
@@ -911,7 +971,7 @@ class InstallManager {
     }
 
     if (hasPhaseState) {
-      const phaseState = this.mPhaseTracker.get(collectionId);
+      const phaseState = scope.phases.get(collectionId);
       if (phaseState) {
         // Add this download to the cache under every rule tag it satisfies
         for (const tag of downloadReferenceTags(download)) {
@@ -958,12 +1018,12 @@ class InstallManager {
       { type: "status", status: "downloaded" },
       dependency.sessionRuleId,
       collectionId,
+      scope,
     );
 
-    // Ensure the phase is marked as having downloads finished
-    // This is needed when downloads complete after initial dependency processing
-    if (hasPhaseState) {
-      this.markPhaseDownloadsFinished(collectionId, dependency.phase, api);
+    // Late optionals have no download pass to mark their phase finished.
+    if (hasPhaseState && dependency.phase === OPTIONAL_PHASE && !attempt?.processingDownloads) {
+      this.markPhaseDownloadsFinished(collectionId, dependency.phase, api, scope);
     }
 
     // Queue the installation
@@ -997,6 +1057,7 @@ class InstallManager {
     }
 
     const { collectionMod, matchingRule, gameId } = collectionInfo;
+    const scope = this.dependencies(gameId);
     const collectionId = collectionMod.id;
     log("debug", "Found collection for failed download", {
       downloadId,
@@ -1004,8 +1065,7 @@ class InstallManager {
     });
 
     // Check if we're currently in collection installation for this collection
-    const isInstallingCollection =
-      !!this.mDependencyInstalls[collectionId] || this.mPhaseTracker.has(collectionId);
+    const isInstallingCollection = !!scope.cancel[collectionId] || scope.phases.has(collectionId);
 
     if (!isInstallingCollection) {
       log("debug", "Collection is not currently installing - ignoring download failure", {
@@ -1022,7 +1082,7 @@ class InstallManager {
     // Report the download failure via aggregated notifications for collections
     if (this.mNotificationAggregator) {
       this.mNotificationAggregator.addNotification(
-        collectionId,
+        dependencyOwnerKey(gameId, collectionId),
         "error",
         "Collection Download Failed",
         `Failed to download "${modName}": ${errorMessage}`,
@@ -1049,18 +1109,23 @@ class InstallManager {
       { type: "status", status: "failed" },
       modRuleId(matchingRule),
       collectionId,
+      scope,
     );
-    this.maybeAdvancePhase(collectionId, api);
+    this.maybeAdvancePhase(collectionId, api, scope);
   }
 
-  private handleDownloadSkipped(api: IExtensionApi, sourceModId: string, dep: IDependency) {
+  private handleDownloadSkipped(
+    api: IExtensionApi,
+    sourceModId: string,
+    dep: IDependency,
+    scope = this.dependencies(),
+  ) {
     if (!sourceModId || !dep) {
       return;
     }
 
     // Check if we're currently in collection installation for this collection
-    const isInstallingCollection =
-      !!this.mDependencyInstalls[sourceModId] || this.mPhaseTracker.has(sourceModId);
+    const isInstallingCollection = !!scope.cancel[sourceModId] || scope.phases.has(sourceModId);
     if (!isInstallingCollection) {
       log("debug", "Collection is not currently installing - ignoring skipped download", {
         sourceModId,
@@ -1070,8 +1135,7 @@ class InstallManager {
 
     const state = api.getState();
     const gameId =
-      this.mDependencyAttempts.get(sourceModId)?.gameId ??
-      getCollectionActiveSession(state)?.gameId;
+      scope.attempts.get(sourceModId)?.gameId ?? getCollectionActiveSession(state)?.gameId;
     const dlId =
       dep.download ??
       findDownloadByReferenceTag(state, {
@@ -1080,17 +1144,18 @@ class InstallManager {
       });
     if (dlId != null) {
       // Remove any active or pending installation for this dependency
-      const installKey = this.generateDependencyInstallKey(sourceModId, dlId);
+      const installKey = this.generateDependencyInstallKey(sourceModId, dlId, scope);
       this.mPendingInstalls.delete(installKey);
       this.mActiveInstalls.delete(installKey);
     }
 
     // Mark the skipped member ignored directly against the active session (collections is core
     // now, so no event round-trip through the InstallDriver is needed).
-    markCollectionMemberSkipped(api, { reference: dep.reference });
+    if (getCollectionActiveSession(state)?.gameId === scope.gameId)
+      markCollectionMemberSkipped(api, { reference: dep.reference });
 
     // See if we can advance the phase
-    this.maybeAdvancePhase(sourceModId, api);
+    this.maybeAdvancePhase(sourceModId, api, scope);
   }
 
   /**
@@ -1117,14 +1182,20 @@ class InstallManager {
   /**
    * Get count of active installations
    */
-  public getActiveInstallationCount(): number {
+  public getActiveInstallationCount(request?: IPhaseRequest): number {
     const state = this.mApi.getState();
     const currentGameId = activeGameId(state);
     let count = 0;
     for (const install of this.mActiveInstalls.values()) {
+      if (
+        request &&
+        install.attempt === request.attempt &&
+        install.waitingForPhase === request.phase
+      )
+        continue;
       const gameId = install.gameId || currentGameId;
       const mods = state.persistent.mods[gameId] ?? {};
-      if (mods[install.modId]?.type !== "collection") {
+      if (request || mods[install.modId]?.type !== "collection") {
         count++;
       }
     }
@@ -1135,10 +1206,9 @@ class InstallManager {
    * Returns a promise that resolves once there are no active or pending
    * installations. Resolves immediately if already idle.
    */
-  public waitForIdle(): Promise<void> {
+  public waitForIdle(request?: IPhaseRequest): Promise<void> {
     const shouldResolve = () =>
-      this.getActiveInstallationCount() === 0 ||
-      getCollectionActiveSession(this.mApi.getState()) !== undefined;
+      (request && !request.ready()) || this.getActiveInstallationCount(request) === 0;
 
     if (shouldResolve()) {
       return Promise.resolve();
@@ -1167,7 +1237,7 @@ class InstallManager {
       return;
     }
     const mod = this.mApi.getState().persistent.mods?.[gameId]?.[modId];
-    this.mRecentChangedPaths.add(mod?.installationPath ?? modId);
+    this.markRecentChange(mod?.installationPath ?? modId, gameId);
   }
 
   /**
@@ -1175,9 +1245,15 @@ class InstallManager {
    * will treat any srcdeleted/refchange entries from this installation path as
    * expected (and drop them from the manifest).
    */
-  public markRecentRemoval(installationPath: string): void {
+  public markRecentRemoval(installationPath: string, gameId: string): void {
+    this.markRecentChange(installationPath, gameId);
+  }
+
+  private markRecentChange(installationPath: string, gameId: string): void {
     if (installationPath) {
-      this.mRecentChangedPaths.add(installationPath);
+      const paths = this.mRecentChangedPaths.get(gameId) ?? new Set<string>();
+      paths.add(installationPath);
+      this.mRecentChangedPaths.set(gameId, paths);
     }
   }
 
@@ -1186,9 +1262,9 @@ class InstallManager {
    * were removed since the last deployment, and clears the internal tracking.
    * Intended to be called once per deployment cycle.
    */
-  public consumeRecentChanges(): Set<string> {
-    const result = new Set(this.mRecentChangedPaths);
-    this.mRecentChangedPaths.clear();
+  public consumeRecentChanges(gameId: string): Set<string> {
+    const result = this.mRecentChangedPaths.get(gameId) ?? new Set<string>();
+    this.mRecentChangedPaths.delete(gameId);
     return result;
   }
 
@@ -1196,14 +1272,25 @@ class InstallManager {
    * Force cleanup of stuck installations (for debugging)
    * @param maxAgeMinutes - installations older than this will be force-cleaned
    */
-  public forceCleanupStuckInstalls(api: IExtensionApi, maxAgeMinutes: number = 10): number {
+  public forceCleanupStuckInstalls(
+    api: IExtensionApi,
+    maxAgeMinutes: number = 10,
+    sourceModId?: string,
+    scope = this.dependencies(),
+  ): number {
     const now = Date.now();
     const maxAgeMs = maxAgeMinutes * 60 * 1000;
     const stuckInstalls: IActiveInstallation[] = [];
 
-    this.mActiveInstalls.forEach((install, installId) => {
+    this.mActiveInstalls.forEach((install) => {
       const age = now - install.startTime;
-      if (age > maxAgeMs) {
+      if (
+        age > maxAgeMs &&
+        (sourceModId === undefined ||
+          (install.sourceModId === sourceModId &&
+            install.attempt !== undefined &&
+            install.attempt === scope.attempts.get(sourceModId)))
+      ) {
         stuckInstalls.push(install);
       }
     });
@@ -1211,7 +1298,7 @@ class InstallManager {
     // Force cleanup of stuck installations
     stuckInstalls.forEach((install) => {
       const { installId, modId, callback } = install;
-      this.mActiveInstalls.delete(installId);
+      if (this.mActiveInstalls.get(installId) !== install) return;
       try {
         const timeoutError = new Error(`Installation timed out after ${maxAgeMinutes} minutes`);
         timeoutError.name = "InstallationTimeoutError";
@@ -1347,15 +1434,11 @@ class InstallManager {
         }
 
         const { installer, requiredFiles } = supportedInstaller;
-        const collectionInstallState = getCollectionActiveSession(api.getState());
-        const overrideInstructionsFilePresentInArchive = fileList.some(
-          (file) => path.basename(file) === VORTEX_OVERRIDE_INSTRUCTIONS_FILENAME,
-        );
-        const details: IInstallationDetails = collectionInstallState
-          ? null
-          : {
-              hasInstructionsOverrideFile: overrideInstructionsFilePresentInArchive,
-            };
+        const details: IInstallationDetails = {
+          hasInstructionsOverrideFile: fileList.some(
+            (file) => path.basename(file) === VORTEX_OVERRIDE_INSTRUCTIONS_FILENAME,
+          ),
+        };
         return installer.install(
           fileList,
           tempPath,
@@ -1414,23 +1497,35 @@ class InstallManager {
     modReference?: IModReference,
     isCurrentAttempt: () => boolean = () => true,
     bundledArchive?: IBundledArchive,
+    verifyArchive?: () => Promise<void>,
   ): void {
     const baseName = path.basename(archivePath, path.extname(archivePath)).trim() || "EMPTY_NAME";
     const dummyArchiveId = archiveId || "direct-install-" + shortid();
-    const installId = this.generateDependencyInstallKey(sourceModId, dummyArchiveId);
+    const scope = this.dependencies(forceGameId);
+    const installId = sourceModId
+      ? this.generateDependencyInstallKey(sourceModId, dummyArchiveId, scope)
+      : JSON.stringify([null, dummyArchiveId, shortid()]);
     const installInfo: IActiveInstallation = {
       installId,
       archiveId: archiveId || dummyArchiveId,
       archivePath,
       modId: baseName, // Will be updated when final modId is determined
       gameId: "", // Will be updated when gameId is determined
-      callback,
+      callback: (err, id) => trackedCallback(err, id),
+      sourceModId,
+      attempt: scope.attempts.get(sourceModId),
       startTime: Date.now(),
       baseName,
     };
     this.mActiveInstalls.set(installId, installInfo);
+    const initialDownload =
+      archiveId != null ? api.getState().persistent.downloads.files[archiveId] : undefined;
+    const matchesDownload = initialDownload && captureDownloadIdentity(initialDownload);
     const ownsInstall = () =>
-      isCurrentAttempt() && this.mActiveInstalls.get(installId) === installInfo;
+      isCurrentAttempt() &&
+      this.mActiveInstalls.get(installId) === installInfo &&
+      profileIsCurrent() &&
+      (!matchesDownload || matchesDownload(api.getState().persistent.downloads.files[archiveId]));
     const checkInstall = () => {
       if (!ownsInstall()) throw new UserCanceled();
       if (
@@ -1483,25 +1578,41 @@ class InstallManager {
       }
     }
 
-    const details: IInstallationDetails = {
-      modReference,
-    };
+    const details: IInstallationDetails = { modReference };
 
     const state = api.getState();
     const batchContext = getBatchContext(["install-dependencies", "install-recommendations"], "");
-    const targetProfileId = info.profileId ?? info.downloadProfileId;
+    const active = activeProfile(state);
+    const initialOwner =
+      forceGameId && forceGameId !== SITE_ID && active?.gameId !== forceGameId
+        ? lastActiveProfileForGame(state, forceGameId)
+        : active?.id;
+    const targetProfileId =
+      info.profileId ??
+      info.downloadProfileId ??
+      (initialDownload && !sourceModId ? initialOwner : undefined);
     const profileId =
       targetProfileId ?? batchContext?.get<string>("profileId") ?? activeProfile(state)?.id;
     const currentProfile = profileById(state, profileId);
+    const profileIsCurrent = () => {
+      if (!targetProfileId || !currentProfile) return true;
+      const profile = profileById(api.getState(), targetProfileId);
+      return profile?.gameId === currentProfile.gameId && !profile.pendingRemove;
+    };
     // lets attribute extractors take the tag from the rule being installed rather than from
     // whichever collection stamped the archive
     const installingReference = modReference;
 
+    let repairProfile: IProfile | undefined;
+    const activityId = shortid();
+    api.store.dispatch(startActivity("installing", activityId));
     const runningKey = archiveId ?? path.resolve(archivePath);
     const previousInstall = this.mRunningInstalls.get(runningKey);
     const operation = this.mInstallLimit
       .do(async () => {
         await previousInstall;
+        checkInstall();
+        await verifyArchive?.();
         return new Promise<string>((resolve, reject) => {
           const installationZip = new Zip();
 
@@ -1510,6 +1621,22 @@ class InstallManager {
           let overrides: string[] = [];
           let destinationPath: string;
           let tempPath: string;
+          let staging: InstallStaging;
+          let previousMod: IMod;
+          let disableAfterInstall: string[] = [];
+          let undeployed = false;
+          let deploymentOwner: IProfile | undefined;
+          let beforeEnable: IProfile;
+          let releaseDestination: () => void;
+          let reserved: string;
+          const reserve = async (game: string, folder: string) => {
+            const key = stagingKey(game, folder);
+            if (reserved === key) return;
+            releaseDestination?.();
+            releaseDestination = await this.mStagingReservations.acquire(key);
+            reserved = key;
+            checkInstall();
+          };
           // Use the already-created installation tracking
           const activeInstall = this.mActiveInstalls.get(installId);
           if (!ownsInstall()) {
@@ -1618,7 +1745,17 @@ class InstallManager {
                     batchContext?.set("profileId", installProfileId);
                     installProfile = profileById(state, installProfileId);
                   }
-                  // TODO make the download first functionality optional
+                  if (
+                    sourceModId &&
+                    state.persistent.mods[installGameId]?.[sourceModId]?.type === "collection"
+                  ) {
+                    details.collection = Object.freeze({
+                      sourceModId,
+                      phase:
+                        info.dependencyPhase ?? scope.phases.get(sourceModId)?.allowedPhase ?? 0,
+                    });
+                    this.mCollectionInstallers.set(details.collection, installInfo);
+                  }
                   await api.emitAndAwait(
                     "will-install-mod",
                     installGameId,
@@ -1626,16 +1763,21 @@ class InstallManager {
                     modId,
                     fullInfo,
                   );
+                  checkInstall();
                   setAttribute("mod.installGameId", installGameId);
                   return Promise.resolve(installGameId);
                 })
                 // calculate the md5 hash here so we can store it with the mod meta information later,
                 // otherwise we'd not remember the hash when installing from external file
-                .then((gameId) => {
+                .then(async (gameId) => {
+                  await verifyArchive?.();
                   checkInstall();
                   // Check if we already have the hash from the download to avoid recalculation
-                  const existingHash = getSafe(fullInfo, ["download", "fileMD5"], undefined);
-                  const existingSize = getSafe(fullInfo, ["download", "size"], undefined);
+                  const verifiedDownload = verifyArchive
+                    ? api.getState().persistent.downloads.files[archiveId]
+                    : fullInfo.download;
+                  const existingHash = verifiedDownload?.fileMD5;
+                  const existingSize = verifiedDownload?.size;
                   if (existingHash && existingSize) {
                     archiveMD5 = existingHash;
                     archiveSize = existingSize;
@@ -1718,8 +1860,9 @@ class InstallManager {
 
                   let variantCounter: number = 0;
                   replacementChoice = undefined;
-                  const checkNameLoop = () => {
+                  const checkNameLoop = async (): Promise<string> => {
                     checkInstall();
+                    await reserve(installGameId, testModId);
                     if (replacementChoice === "replace") {
                       log("debug", '(nameloop) replacement choice "replace"', {
                         testModId: testModId ?? "<undefined>",
@@ -1767,12 +1910,19 @@ class InstallManager {
                         }
                         testModId = choice.id;
                         replacementChoice = choice.replaceChoice;
+                        if (replacementChoice === "replace") {
+                          previousMod = api.getState().persistent.mods[installGameId]?.[testModId];
+                          if (previousMod?.state !== "installed")
+                            throw new ProcessCanceled("The selected mod changed");
+                          overrides = previousMod.fileOverrides;
+                        } else {
+                          disableAfterInstall = existingIds;
+                        }
                         if (choice.enable) {
                           enable = true;
                         }
 
-                        const activeSession = getCollectionActiveSession(api.getState());
-                        if (!activeSession) {
+                        if (!details.collection) {
                           // When user chooses to replace or create a variant, clear any pre-set
                           // installer options so they get a fresh installation experience
                           delete fullInfo.choices;
@@ -1830,7 +1980,7 @@ class InstallManager {
                   // Collections handle their own update flow via collectionUpdate
                   // in the collections extension — skip previous version detection.
                   existingMod =
-                    fileId !== undefined && !isCollection
+                    fileId !== undefined && !isCollection && !previousMod
                       ? this.findPreviousVersionMod(
                           fileId,
                           api.store,
@@ -1907,6 +2057,8 @@ class InstallManager {
                   }
 
                   if (existingMod !== undefined && installProfile !== undefined) {
+                    const previousVersion =
+                      api.getState().persistent.mods[installGameId][existingMod.id];
                     const wasEnabled = getSafe(
                       installProfile.modState,
                       [existingMod.id, "enabled"],
@@ -1917,15 +2069,7 @@ class InstallManager {
                         checkInstall();
                         if (action === INSTALL_ACTION) {
                           enable = enable || wasEnabled;
-                          if (wasEnabled) {
-                            await setModsEnabled(api, installProfile.id, [existingMod.id], false, {
-                              allowAutoDeploy,
-                              installed: true,
-                              // mechanical disable for the reinstall, not a user-visible change.
-                              skipStateChangeEvent: true,
-                            });
-                            checkInstall();
-                          }
+                          if (wasEnabled) disableAfterInstall = [existingMod.id];
                           rules = existingMod.rules || [];
                           overrides = existingMod.fileOverrides;
                           fullInfo.previous = existingMod.attributes;
@@ -1934,32 +2078,9 @@ class InstallManager {
                           rules = existingMod.rules || [];
                           overrides = existingMod.fileOverrides;
                           fullInfo.previous = existingMod.attributes;
-                          // we need to remove the old mod before continuing. This ensures
-                          // the mod is deactivated and undeployed (so we're not leave dangling
-                          // links) and it ensures we do a clean install of the mod
-                          return new Promise<void>((resolve, reject) => {
-                            api.events.emit(
-                              "remove-mod",
-                              installGameId,
-                              existingMod.id,
-                              (error: Error) => {
-                                if (!ownsInstall()) {
-                                  reject(new UserCanceled());
-                                  return;
-                                }
-                                if (error != null) {
-                                  reject(error);
-                                } else {
-                                  // use the same mod id as the old version so that all profiles
-                                  // keep using it.
-                                  modId = existingMod.id;
-                                  enable = enable || wasEnabled;
-                                  resolve();
-                                }
-                              },
-                              { willBeReplaced: true, reason: "version_update" },
-                            );
-                          });
+                          modId = existingMod.id;
+                          previousMod = previousVersion;
+                          enable = enable || wasEnabled;
                         }
                       },
                     );
@@ -1969,6 +2090,10 @@ class InstallManager {
                 })
                 .then(async () => {
                   checkInstall();
+                  if (info.allowAutoEnable === false) {
+                    enable = false;
+                    disableAfterInstall = [];
+                  }
                   // Classify for analytics: existingMod is the prior version (if any),
                   // replacementChoice the name-conflict resolution (variant vs replace).
                   const installKind = classifyInstallKind(
@@ -1976,31 +2101,40 @@ class InstallManager {
                     installingFileId,
                     replacementChoice,
                   );
-                  installContext.startInstallCB(modId, installGameId, archiveId, installKind);
-
-                  const installRoot = path.resolve(this.mGetInstallPath(installGameId));
-                  const candidateDestination = path.resolve(installRoot, modId);
+                  if (previousMod && previousMod.state !== "installed") {
+                    throw new ProcessCanceled("The previous version is still being installed");
+                  }
+                  const folder = previousMod?.installationPath || modId;
+                  await reserve(installGameId, folder);
+                  const mods = api.getState().persistent.mods[installGameId] ?? {};
                   if (
-                    path.dirname(candidateDestination) !== installRoot ||
-                    modId === "" ||
-                    modId === "." ||
-                    modId === ".." ||
-                    /[\\/\0]/.test(modId)
+                    (previousMod && !_.isEqual(mods[modId], previousMod)) ||
+                    (!previousMod && mods[modId]) ||
+                    Object.entries(mods).some(
+                      ([id, mod]) =>
+                        id !== modId &&
+                        stagingKey(installGameId, mod?.installationPath || id) === reserved,
+                    )
                   ) {
-                    throw new ProcessCanceled(`Invalid mod installation identifier: "${modId}"`);
+                    throw new ProcessCanceled("The installation destination is already in use");
                   }
-                  const candidateStat = await lstat(candidateDestination).catch((err) =>
-                    getErrorCode(err) === "ENOENT" ? undefined : Promise.reject(err),
+                  const installRoot = path.resolve(this.mGetInstallPath(installGameId));
+                  staging = new InstallStaging(installRoot, folder, !!previousMod);
+                  await staging.prepare();
+                  await verifyArchive?.();
+                  checkInstall();
+                  installInfo.gameId = installGameId;
+                  installInfo.modId = modId;
+                  installContext.startInstallCB(
+                    modId,
+                    installGameId,
+                    archiveId,
+                    installKind,
+                    previousMod,
                   );
-                  if (candidateStat?.isSymbolicLink()) {
-                    throw new ProcessCanceled(
-                      `Mod installation target cannot be a symbolic link: "${modId}"`,
-                    );
-                  }
-                  destinationPath = candidateDestination;
-                  log("info", "installing to", { modId, destinationPath });
-                  installContext.setInstallPathCB(modId, destinationPath);
-                  tempPath = destinationPath + ".installing";
+                  installContext.setInstallPathCB(modId, staging.destination);
+                  destinationPath = staging.payload;
+                  tempPath = staging.extraction;
                   return this.installInner(
                     api,
                     archivePath,
@@ -2037,6 +2171,7 @@ class InstallManager {
                   const state: IState = api.store.getState();
 
                   if (
+                    previousMod ||
                     getSafe(state, ["persistent", "mods", installGameId, modId, "type"], "") === ""
                   ) {
                     return this.determineModType(
@@ -2062,19 +2197,11 @@ class InstallManager {
                     setAttribute("mod.modType", setModTypeInstr.value);
                   }
                   try {
-                    const overrideFile = result.instructions.find(
-                      (iter) =>
-                        iter.type === "copy" &&
-                        path.basename(iter.source) === VORTEX_OVERRIDE_INSTRUCTIONS_FILENAME,
-                    );
-                    if (!overrideFile) {
-                      return result;
-                    }
-
-                    // Remove the override instruction - we don't want to deploy this.
+                    const overrideFile = result.instructions.find(isOverrideFile);
                     result.instructions = result.instructions.filter(
-                      (iter) => iter !== overrideFile,
+                      (iter) => !isOverrideFile(iter),
                     );
+                    if (!overrideFile || details.collection) return result;
                     const overridePath = path.join(tempPath, overrideFile.source);
                     const overrideStat = await lstat(overridePath);
                     if (overrideStat.isSymbolicLink()) {
@@ -2145,7 +2272,7 @@ class InstallManager {
                 .finally(() => {
                   if (tempPath !== undefined) {
                     log("debug", "removing temporary path", tempPath);
-                    return fs.removeAsync(tempPath);
+                    return staging.cleanupExtraction();
                   } else {
                     return Promise.resolve();
                   }
@@ -2168,19 +2295,65 @@ class InstallManager {
                 })
                 .then(async (modInfo) => {
                   checkInstall();
-                  await this.setModSize(api, modId, installGameId, ownsInstall);
-                  checkInstall();
-                  const state = api.getState();
-                  const existingKeys = Object.keys(
-                    state.persistent.mods[installGameId]?.[modId]?.attributes || {},
+                  await this.setModSize(
+                    api,
+                    modId,
+                    installGameId,
+                    ownsInstall,
+                    destinationPath,
+                    installContext,
                   );
+                  checkInstall();
+                  await verifyArchive?.();
+                  const checkDestination = () => {
+                    checkInstall();
+                    if (
+                      previousMod &&
+                      !_.isEqual(
+                        api.getState().persistent.mods[installGameId]?.[modId],
+                        previousMod,
+                      )
+                    ) {
+                      throw new ProcessCanceled("The mod selected for replacement changed");
+                    }
+                  };
+                  if (previousMod) {
+                    checkDestination();
+                    await new Promise<void>((resolve, reject) => {
+                      const handled = api.events.emit(
+                        "remove-mod",
+                        installGameId,
+                        modId,
+                        (error: Error) => (error ? reject(error) : resolve()),
+                        {
+                          willBeReplaced: true,
+                          onUndeploy: () => {
+                            deploymentOwner = activeProfile(api.getState());
+                            undeployed = true;
+                          },
+                          reason: existingMod ? "version_update" : "profile_replace",
+                        },
+                      );
+                      if (!handled) reject(new ProcessCanceled("Mod removal is unavailable"));
+                    });
+                    undeployed = true;
+                    await verifyArchive?.();
+                  }
+                  await staging.commit(checkDestination);
+                  checkDestination();
+                  const state = api.getState();
+                  const existingKeys = previousMod
+                    ? ["name"]
+                    : Object.keys(state.persistent.mods[installGameId]?.[modId]?.attributes || {});
                   installContext.beginBatch();
                   installContext.finishInstallCB("success", _.omit(modInfo, existingKeys));
-                  batchDispatch(api.store, [
-                    ...installContext.flushBatch(),
-                    ...(rules ?? []).map((rule) => addModRule(installGameId, modId, rule)),
-                    setFileOverride(installGameId, modId, overrides),
-                  ]);
+                  api.store.dispatch(
+                    batch([
+                      ...installContext.flushBatch(),
+                      ...(rules ?? []).map((rule) => addModRule(installGameId, modId, rule)),
+                      setFileOverride(installGameId, modId, overrides),
+                    ]),
+                  );
                   if (bundledArchive !== undefined) {
                     const download = api.getState().persistent.downloads.files[archiveId];
                     if (
@@ -2193,6 +2366,7 @@ class InstallManager {
                     }
                   }
                   if (installProfile !== undefined) {
+                    beforeEnable = profileById(api.getState(), installProfile.id);
                     if (enable) {
                       await setModsEnabled(api, installProfile.id, [modId], true, {
                         allowAutoDeploy,
@@ -2204,6 +2378,16 @@ class InstallManager {
                     }
                   }
                   checkInstall();
+                  if (installProfile && disableAfterInstall.length) {
+                    const disable = unique(disableAfterInstall).filter((id) => id !== modId);
+                    batchDispatch(
+                      api.store,
+                      disable.map((id) => setModEnabled(installProfile.id, id, false)),
+                    );
+                    disable.forEach((id) =>
+                      emitModStateChanged(api, installGameId, id, "disabled", "variant_replace"),
+                    );
+                  }
                   api.events.emit(
                     "did-install-mod",
                     installGameId,
@@ -2213,13 +2397,22 @@ class InstallManager {
                     installProfile?.id,
                   );
                   checkInstall();
+                  if (previousMod) {
+                    if (beforeEnable?.modState?.[modId]?.enabled) {
+                      api.events.emit("mods-enabled", [modId], true, installGameId, {
+                        profileId: beforeEnable.id,
+                        allowAutoDeploy,
+                        installed: true,
+                        skipStateChangeEvent: true,
+                      });
+                    }
+                    installContext.markDownloadInstalled();
+                  }
                   promiseCallback?.(null, modId);
                   return null;
                 })
                 .catch(async (err) => {
-                  await Promise.resolve(
-                    destinationPath !== undefined ? fs.removeAsync(destinationPath) : undefined,
-                  )
+                  await Promise.resolve(staging?.rollback())
                     .then(() => undefined)
                     .catch((innerErr: unknown) => {
                       if (innerErr instanceof UserCanceled) {
@@ -2265,6 +2458,27 @@ class InstallManager {
                   }
 
                   await prom;
+                  if (beforeEnable) {
+                    const live = profileById(api.getState(), beforeEnable.id);
+                    if (live?.gameId === installGameId) {
+                      const changed = [...(enable ? [modId] : []), ...disableAfterInstall].filter(
+                        (id) =>
+                          !!live.modState?.[id]?.enabled !== !!beforeEnable.modState?.[id]?.enabled,
+                      );
+                      if (changed.length) {
+                        const modState = { ...live.modState };
+                        for (const id of changed) {
+                          if (beforeEnable.modState?.[id]) modState[id] = beforeEnable.modState[id];
+                          else delete modState[id];
+                        }
+                        api.store.dispatch(setProfile({ ...live, modState }));
+                      }
+                    }
+                  }
+                  if (undeployed) {
+                    api.store.dispatch(setDeploymentNecessary(installGameId, true));
+                    if (deploymentOwner?.gameId === installGameId) repairProfile = deploymentOwner;
+                  }
                   if (!ownsInstall()) {
                     promiseCallback(new UserCanceled(), null);
                     return;
@@ -2415,7 +2629,14 @@ class InstallManager {
                       });
                   }
                 })
-                .finally(() => {
+                .finally(async () => {
+                  try {
+                    await staging?.cleanup(outcome?.error === null);
+                  } catch (error) {
+                    log("warn", "Failed to clean temporary installation files", { error });
+                  } finally {
+                    releaseDestination?.();
+                  }
                   if (installContext !== undefined) {
                     const state = api.store.getState();
                     const mod: IMod = getSafe(
@@ -2464,6 +2685,24 @@ class InstallManager {
       if (this.mRunningInstalls.get(runningKey) === operation) {
         this.mRunningInstalls.delete(runningKey);
       }
+      api.store.dispatch(stopActivity("installing", activityId));
+      const currentOwner = activeProfile(api.getState());
+      if (
+        repairProfile &&
+        currentOwner?.id === repairProfile.id &&
+        currentOwner.gameId === repairProfile.gameId &&
+        !currentOwner.pendingRemove
+      ) {
+        api.events.emit(
+          "deploy-mods",
+          (error: Error) => {
+            if (error) api.showErrorNotification("Failed to restore deployment", error);
+          },
+          repairProfile.id,
+          undefined,
+          { failOnError: true, requireActiveProfile: true },
+        );
+      }
     });
   }
 
@@ -2495,7 +2734,7 @@ class InstallManager {
     // presents as complete (no-op unless modId is the actively-installing collection)
     api.store.dispatch(markSessionStalled(generateCollectionSessionId(modId, profile.id), false));
 
-    const aggregationId = `install-dependencies-${modId}`;
+    const aggregationId = dependencyOwnerKey(gameId, modId);
     this.mNotificationAggregator.startAggregation(
       aggregationId,
       this.mNotificationAggregationTimeoutMS,
@@ -2510,7 +2749,7 @@ class InstallManager {
             api,
             profile,
             gameId,
-            mod.id,
+            modId,
             modName(mod),
             rules,
             installPath,
@@ -2556,7 +2795,7 @@ class InstallManager {
               api,
               profile,
               gameId,
-              mod.id,
+              modId,
               modName(mod),
               rules,
               installPath,
@@ -2577,7 +2816,12 @@ class InstallManager {
     work: PromiseLike<T>,
   ): Promise<T> {
     attempt.activityStarted = true;
-    api.store.dispatch(startActivity("installing_dependencies", attempt.sourceModId));
+    api.store.dispatch(
+      startActivity(
+        "installing_dependencies",
+        dependencyOwnerKey(attempt.gameId, attempt.sourceModId),
+      ),
+    );
     return Promise.resolve(work).finally(() => this.finishDependencyAttempt(attempt));
   }
 
@@ -2585,9 +2829,14 @@ class InstallManager {
     api: IExtensionApi,
     gameId: string,
     sourceModId: string,
-    profileId: string | undefined = this.dependencyProfileId(api, sourceModId),
+    profileId: string | undefined = this.dependencyProfileId(
+      api,
+      sourceModId,
+      this.dependencies(gameId),
+    ),
   ): IDependencyInstallAttempt {
-    this.mDependencyInstalls[sourceModId]?.();
+    const scope = this.dependencies(gameId);
+    scope.cancel[sourceModId]?.();
     const attempt: IDependencyInstallAttempt = {
       sourceModId,
       gameId,
@@ -2595,40 +2844,53 @@ class InstallManager {
       abort: new AbortController(),
       ready: false,
       cancel: () => {
-        if (this.mDependencyAttempts.get(sourceModId) !== attempt) return;
+        if (scope.attempts.get(sourceModId) !== attempt) return;
         attempt.abort.abort();
         attempt.cancelDownloads?.();
-        this.cleanupPendingInstalls(sourceModId, true);
+        this.cleanupPendingInstalls(sourceModId, true, scope);
         this.finishDependencyAttempt(attempt);
       },
     };
-    this.mDependencyAttempts.set(sourceModId, attempt);
-    this.mDependencyInstalls[sourceModId] = attempt.cancel;
+    scope.attempts.set(sourceModId, attempt);
+    scope.cancel[sourceModId] = attempt.cancel;
     return attempt;
   }
 
   private isCurrentDependencyAttempt(attempt: IDependencyInstallAttempt): boolean {
     return (
-      !attempt.abort.signal.aborted && this.mDependencyAttempts.get(attempt.sourceModId) === attempt
+      !attempt.abort.signal.aborted &&
+      this.dependencies(attempt.gameId).attempts.get(attempt.sourceModId) === attempt
     );
   }
 
   private finishDependencyAttempt(attempt: IDependencyInstallAttempt): void {
-    if (this.mDependencyAttempts.get(attempt.sourceModId) !== attempt) return;
+    const scope = this.dependencies(attempt.gameId);
+    if (scope.attempts.get(attempt.sourceModId) !== attempt) return;
     attempt.finishGathering?.();
     if (attempt.activityStarted) {
-      this.mApi.store.dispatch(stopActivity("installing_dependencies", attempt.sourceModId));
+      this.mApi.store.dispatch(
+        stopActivity(
+          "installing_dependencies",
+          dependencyOwnerKey(attempt.gameId, attempt.sourceModId),
+        ),
+      );
     }
-    this.mNotificationAggregator.stopAggregation(`install-dependencies-${attempt.sourceModId}`);
-    this.mDependencyAttempts.delete(attempt.sourceModId);
-    if (this.mDependencyInstalls[attempt.sourceModId] === attempt.cancel) {
-      delete this.mDependencyInstalls[attempt.sourceModId];
+    this.mNotificationAggregator.stopAggregation(
+      dependencyOwnerKey(attempt.gameId, attempt.sourceModId),
+    );
+    scope.attempts.delete(attempt.sourceModId);
+    if (scope.cancel[attempt.sourceModId] === attempt.cancel) {
+      delete scope.cancel[attempt.sourceModId];
     }
-    this.mPhaseTracker.delete(attempt.sourceModId);
+    scope.phases.delete(attempt.sourceModId);
   }
 
-  private dependencyProfileId(api: IExtensionApi, sourceModId: string): string | undefined {
-    const attempt = this.mDependencyAttempts.get(sourceModId);
+  private dependencyProfileId(
+    api: IExtensionApi,
+    sourceModId: string,
+    scope = this.dependencies(),
+  ): string | undefined {
+    const attempt = scope.attempts.get(sourceModId);
     if (attempt !== undefined) return attempt.profileId;
     const context = getBatchContext(["install-dependencies", "install-recommendations"], "");
     return context?.get<string>("profileId") ?? activeProfile(api.getState())?.id;
@@ -2683,6 +2945,8 @@ class InstallManager {
     modId: string,
     gameId: string,
     ownsInstall: () => boolean = () => true,
+    payload?: string,
+    context?: InstallContext,
   ): Promise<void> {
     const state = api.getState();
     const stagingFolder = installPathForGame(state, gameId);
@@ -2691,12 +2955,14 @@ class InstallManager {
       log("debug", "failed to calculate modSize", "mod is not in state");
       return Promise.resolve();
     }
-    const modPath = path.join(stagingFolder, mod.installationPath);
+    const modPath = payload ?? path.join(stagingFolder, mod.installationPath);
     return Promise.resolve(fs.statAsync(modPath))
       .then(() => calculateFolderSize(modPath))
       .then((totalSize) => {
         if (!ownsInstall()) return;
-        api.store.dispatch(setModAttribute(gameId, mod.id, "modSize", totalSize));
+        (context?.dispatch ?? api.store.dispatch)(
+          setModAttribute(gameId, modId, "modSize", totalSize),
+        );
         return Promise.resolve();
       })
       .catch((err) => {
@@ -2708,8 +2974,12 @@ class InstallManager {
   /**
    * Clean up pending and active installations for a specific source mod
    */
-  private cleanupPendingInstalls(sourceModId: string, hard: boolean = false): void {
-    const ownerPrefix = `[${JSON.stringify(sourceModId)},`;
+  private cleanupPendingInstalls(
+    sourceModId: string,
+    hard: boolean = false,
+    scope = this.dependencies(),
+  ): void {
+    const ownerPrefix = dependencyOwnerKey(scope.gameId, sourceModId) + ":";
     // Clean up pending installs
     const pendingKeysToRemove = Array.from(this.mPendingInstalls.keys()).filter((key) =>
       key.startsWith(ownerPrefix),
@@ -2729,7 +2999,7 @@ class InstallManager {
     retryKeysToRemove.forEach((key) => this.mDependencyRetryCount.delete(key));
 
     if (hard) {
-      this.mPhaseTracker.delete(sourceModId);
+      scope.phases.delete(sourceModId);
     }
 
     // Re-derive the collection session from reality. This teardown runs on pause/cancel/stall; a
@@ -2739,7 +3009,7 @@ class InstallManager {
     // back to its real status (downloaded / pending), so it reads as resumable rather than stuck.
     const state = this.mApi.getState();
     const session = getCollectionActiveSession(state);
-    if (session?.collectionId === sourceModId) {
+    if (session?.collectionId === sourceModId && session.gameId === scope.gameId) {
       const rules = (state.persistent.mods[session.gameId]?.[sourceModId]?.rules ?? []).filter(
         isDependencyRule,
       );
@@ -2762,12 +3032,13 @@ class InstallManager {
     recommended: boolean,
     phase: number = 0,
   ): void {
-    this.mPhaseTracker.ensure(sourceModId);
-    const phaseState = this.mPhaseTracker.get(sourceModId);
+    const scope = this.dependencies(gameId);
+    scope.phases.ensure(sourceModId);
+    const phaseState = scope.phases.get(sourceModId);
     const phaseNum = phase ?? 0;
 
     // Check if this installation is already active or pending
-    const installKey = this.generateDependencyInstallKey(sourceModId, downloadId);
+    const installKey = this.generateDependencyInstallKey(sourceModId, downloadId, scope);
     const alreadyActive = this.mActiveInstalls.has(installKey);
     const alreadyPending = this.mPendingInstalls.has(installKey);
 
@@ -2775,8 +3046,10 @@ class InstallManager {
       return;
     }
 
+    const archive = this.captureDependencyArchive(api, downloadId);
+    phaseState.deployedPhases.delete(phaseNum);
     const startTask = () => {
-      if (this.mPhaseTracker.get(sourceModId) !== phaseState) return;
+      if (scope.phases.get(sourceModId) !== phaseState) return;
       this.startQueuedInstallation(
         api,
         dep,
@@ -2785,10 +3058,11 @@ class InstallManager {
         sourceModId,
         recommended,
         phaseNum,
+        archive,
       );
     };
 
-    const canStartTasks = this.canStartInstallationTasks(sourceModId);
+    const canStartTasks = this.canStartInstallationTasks(sourceModId, undefined, scope);
 
     // Only initialize allowedPhase early if we are allowed to run installers alongside downloads
     if (canStartTasks && phaseState.allowedPhase === undefined) {
@@ -2797,15 +3071,15 @@ class InstallManager {
       // real earlier phases finished (the tracker iterates the actual phase set, never integer
       // 0..phaseNum, so the OPTIONAL_PHASE sentinel never enumerates).
       const rules = api.getState().persistent.mods[gameId]?.[sourceModId]?.rules ?? [];
-      this.mPhaseTracker.markPhasesBeforeFinished(sourceModId, phaseNum, rules);
+      scope.phases.markPhasesBeforeFinished(sourceModId, phaseNum, rules);
     }
 
     const downloads = api.getState().persistent.downloads.files;
     const download = downloads[downloadId];
     const canStartNow = canStartTasks ? phaseNum <= phaseState.allowedPhase : false;
 
-    // Don't start installations if deployment is in progress
-    const canStartWithoutDeploymentBlock = canStartNow && !phaseState.isDeploying;
+    const canStartWithoutDeploymentBlock =
+      canStartNow && this.canAdmitPhase(sourceModId, phaseNum, scope);
 
     if (canStartWithoutDeploymentBlock && download?.state === "finished" && download?.size > 0) {
       startTask();
@@ -2823,8 +3097,9 @@ class InstallManager {
   private generateDependencyInstallKey(
     sourceModId: string | undefined,
     downloadId: string,
+    scope = this.dependencies(),
   ): string {
-    return JSON.stringify([sourceModId ?? null, downloadId]);
+    return dependencyOwnerKey(scope.gameId, sourceModId) + ":" + downloadId;
   }
 
   // Starts a queued installation task and wires up phase accounting
@@ -2836,14 +3111,16 @@ class InstallManager {
     sourceModId: string,
     recommended: boolean,
     phase: number,
+    archive = this.captureDependencyArchive(api, downloadId),
   ): void {
-    const phaseState = this.mPhaseTracker.get(sourceModId);
-    const attempt = this.mDependencyAttempts.get(sourceModId);
-    const profileId = this.dependencyProfileId(api, sourceModId);
+    const scope = this.dependencies(gameId);
+    const phaseState = scope.phases.get(sourceModId);
+    const attempt = scope.attempts.get(sourceModId);
+    const profileId = this.dependencyProfileId(api, sourceModId, scope);
     const isCurrentAttempt = () =>
-      this.mPhaseTracker.get(sourceModId) === phaseState &&
+      scope.phases.get(sourceModId) === phaseState &&
       (attempt === undefined || this.isCurrentDependencyAttempt(attempt));
-    const installKey = this.generateDependencyInstallKey(sourceModId, downloadId);
+    const installKey = this.generateDependencyInstallKey(sourceModId, downloadId, scope);
     this.mPendingInstalls.set(installKey, dep);
 
     // Track active count for the phase
@@ -2868,7 +3145,9 @@ class InstallManager {
           archivePath: "", // Will be updated when known
           modId: renderModReference(dep.reference),
           gameId,
-          callback: () => {}, // Dependencies use different completion mechanism
+          sourceModId,
+          attempt,
+          callback: () => clearActive(),
           startTime,
           baseName: renderModReference(dep.reference),
         };
@@ -2926,6 +3205,7 @@ class InstallManager {
               { type: "status", status: "installing" },
               currentDep.sessionRuleId,
               sourceModId,
+              scope,
             );
           }
           const modId =
@@ -2939,13 +3219,19 @@ class InstallManager {
                   currentDep.extra?.["instructions"],
                   recommended,
                   () => {
-                    if (!isCurrentAttempt()) return Promise.reject(new UserCanceled());
+                    if (
+                      !isCurrentAttempt() ||
+                      this.mActiveInstalls.get(installKey) !== depInstallInfo
+                    ) {
+                      return Promise.reject(new UserCanceled());
+                    }
                     return this.installModAsync(
                       currentDep.reference,
                       api,
                       downloadId,
                       {
                         choices: currentDep.installerChoices,
+                        dependencyPhase: phase,
                         patches: currentDep.patches,
                         profileId,
                       },
@@ -2955,6 +3241,7 @@ class InstallManager {
                       sourceModId,
                       isCurrentAttempt,
                       this.mBundledArchives.get(currentDep),
+                      archive,
                     );
                   },
                 );
@@ -2971,6 +3258,7 @@ class InstallManager {
               { type: "installed", modId },
               currentDep.sessionRuleId,
               sourceModId,
+              scope,
             );
 
             // Apply any extra attributes
@@ -3049,7 +3337,7 @@ class InstallManager {
           // A missing mDependencyInstalls entry means the whole install was torn down
           // externally (cancel-dependency-install / clearQueued / pause). Treat the late
           // error as cancellation so it doesn't surface as a notification.
-          const installCanceled = !this.mDependencyInstalls[sourceModId];
+          const installCanceled = !scope.cancel[sourceModId];
           const isCanceled =
             installCanceled ||
             unknownError instanceof UserCanceled ||
@@ -3074,6 +3362,7 @@ class InstallManager {
           // (installCanceled -> "leave", handled first in planDependencyErrorRecovery).
           const nonRetryable =
             unknownError instanceof InsufficientDiskSpace ||
+            unknownError instanceof DataInvalid ||
             (unknownError instanceof ProcessCanceled && !installCanceled);
           // UserCanceled(true) is the "skipped" flavour - the user declined this member at a
           // prompt (the instructions dialog's Skip), as opposed to cancelling the whole install
@@ -3101,7 +3390,8 @@ class InstallManager {
             this.mDependencyRetryCount.delete(installKey);
             if (recovery.action === "skip") {
               // same settle the free-user skip performs: durable ignore + session "ignored"
-              markCollectionMemberSkipped(api, { reference: dep.reference });
+              if (getCollectionActiveSession(api.getState())?.gameId === scope.gameId)
+                markCollectionMemberSkipped(api, { reference: dep.reference });
             } else if (recovery.action === "fail") {
               // Retries exhausted: settle the member as failed (terminal) so the collection can
               // still complete and the member is not re-prompted. writeCollectionSession no-ops
@@ -3111,10 +3401,12 @@ class InstallManager {
                 { type: "status", status: "failed" },
                 dep.sessionRuleId,
                 sourceModId,
+                scope,
               );
               if (recovery.showError) {
                 this.showDependencyError(
                   api,
+                  gameId,
                   sourceModId,
                   "Failed to install dependency",
                   err,
@@ -3140,6 +3432,7 @@ class InstallManager {
         const err = unknownToError(unknownError);
         this.showDependencyError(
           api,
+          gameId,
           sourceModId,
           "Critical error in dependency installation",
           unknownToError(err),
@@ -3174,39 +3467,31 @@ class InstallManager {
    * 4. POST-DEPLOYMENT: Always call `startPendingForPhase()` after deployment
    *    completes to resume any installations that were queued during deployment.
    */
-  // Per-collection phase-gating state (the phase map, its entry shape, and phase-set caching) lives
-  // in InstallPhaseTracker; the orchestration below reaches each collection's entry via
-  // ensure()/get() and drives the sentinel-safe backfill through markPhasesBeforeFinished().
-  private mPhaseTracker = new InstallPhaseTracker();
-
-  // Optional (recommends) members whose download the completion poll has already kicked off this
-  // session, keyed by rule id. Guards driveSelectedOptionals against re-triggering the same
-  // optional every 500ms poll tick while its download is in flight.
-  private mOptionalDownloadsInFlight = new Map<string, object>();
 
   private pollAllPhasesComplete(
     api: IExtensionApi,
     sourceModId: string,
     isCurrentAttempt: () => boolean = () => true,
+    scope = this.dependencies(),
   ): Promise<void> {
-    const owner = this.mPhaseTracker.get(sourceModId);
-    const cancelOwner = this.mDependencyInstalls[sourceModId];
+    const owner = scope.phases.get(sourceModId);
+    const cancelOwner = scope.cancel[sourceModId];
     const POLL_MS = 500;
     // If no progress (new mods reaching terminal state) is made for this
     // duration, attempt a rescue (force-clean stuck installs + requeue).
     const STALL_TIMEOUT_MS = 5 * 60 * 1000;
 
-    return new Promise<void>((resolve) => {
+    return new Promise<void>((resolve, reject) => {
       let lastProgressTime = Date.now();
-      let lastTerminalCount = this.getTerminalModCount(api, sourceModId);
+      let lastTerminalCount = this.getTerminalModCount(api, sourceModId, scope);
       let rescueAttempted = false;
 
       const poll = () => {
-        const phaseState = this.mPhaseTracker.get(sourceModId);
+        const phaseState = scope.phases.get(sourceModId);
         if (
           !phaseState ||
           phaseState !== owner ||
-          this.mDependencyInstalls[sourceModId] !== cancelOwner ||
+          scope.cancel[sourceModId] !== cancelOwner ||
           !isCurrentAttempt()
         ) {
           log("debug", "Phase state cleared, all phases considered complete", {
@@ -3215,14 +3500,35 @@ class InstallManager {
           return resolve();
         }
 
+        if (phaseState.deploymentFailure) {
+          const failure = phaseState.deploymentFailure.error;
+          const attempt = scope.attempts.get(sourceModId);
+          if (attempt) {
+            try {
+              api.events.emit(
+                "collection-deployment-failed",
+                attempt.gameId,
+                sourceModId,
+                attempt.profileId,
+                failure,
+              );
+            } catch (err) {
+              log("error", "Failed to pause collection after deployment", err);
+            } finally {
+              attempt.cancel();
+            }
+          }
+          return reject(failure);
+        }
+
         // Check if the dependency installation has been cancelled
-        if (!this.mDependencyInstalls[sourceModId]) {
+        if (!scope.cancel[sourceModId]) {
           log("debug", "Dependency installation cancelled", { sourceModId });
           return resolve();
         }
 
         // ── Stall detection ──
-        const currentTerminalCount = this.getTerminalModCount(api, sourceModId);
+        const currentTerminalCount = this.getTerminalModCount(api, sourceModId, scope);
         if (currentTerminalCount > lastTerminalCount) {
           lastTerminalCount = currentTerminalCount;
           lastProgressTime = Date.now();
@@ -3240,11 +3546,12 @@ class InstallManager {
               activeInstalls: this.mActiveInstalls.size,
               pendingInstalls: this.mPendingInstalls.size,
             });
-            this.forceCleanupStuckInstalls(api, 1);
+            this.forceCleanupStuckInstalls(api, 1, sourceModId, scope);
             const status = this.checkCollectionPhaseStatus(
               api,
               sourceModId,
               phaseState.allowedPhase ?? 0,
+              scope,
             );
             if (status.needsRequeue) {
               this.reQueueDownloadedMods(
@@ -3252,6 +3559,7 @@ class InstallManager {
                 sourceModId,
                 status.allMods,
                 phaseState.allowedPhase ?? 0,
+                scope,
               );
             }
             rescueAttempted = true;
@@ -3269,26 +3577,34 @@ class InstallManager {
             });
             // cleanupPendingInstalls resyncs the session from reality, so it must run before the
             // settle or it would overwrite it
-            this.cleanupPendingInstalls(sourceModId, true);
-            this.failOutstandingMembers(api, sourceModId);
+            this.cleanupPendingInstalls(sourceModId, true, scope);
+            this.failOutstandingMembers(api, sourceModId, scope);
             return resolve();
           }
         }
 
-        const collectionInstallProgress = getCollectionInstallProgress(api.getState());
+        const session = getCollectionActiveSession(api.getState());
+        const activeCollection =
+          session?.gameId === scope.gameId &&
+          session?.collectionId === sourceModId &&
+          (!scope.attempts.has(sourceModId) ||
+            session.profileId === scope.attempts.get(sourceModId).profileId)
+            ? session
+            : undefined;
+        const collectionInstallProgress =
+          activeCollection && getCollectionInstallProgress(api.getState());
         if (!collectionInstallProgress) {
-          const activeCollection = getCollectionActiveSession(api.getState());
           if (!activeCollection) {
             // The Redux session may have been cleared by the InstallDriver
             // (e.g. after required mods finish but optional downloads are
             // still in flight).  Only tear down engine state if there is
             // truly nothing left to process for this collection.
-            if (!this.hasActiveOrPendingInstallation(sourceModId)) {
+            if (!this.hasActiveOrPendingInstallation(sourceModId, undefined, scope)) {
               log("debug", "No active collection session and no pending work, cleaning up", {
                 sourceModId,
               });
-              delete this.mDependencyInstalls[sourceModId];
-              this.cleanupPendingInstalls(sourceModId, true);
+              delete scope.cancel[sourceModId];
+              this.cleanupPendingInstalls(sourceModId, true, scope);
               return resolve();
             }
             // Still have pending/active installs — keep polling so that
@@ -3305,7 +3621,10 @@ class InstallManager {
 
         if (
           collectionInstallProgress?.isComplete &&
-          !this.hasActiveOrPendingInstallation(sourceModId)
+          !hasQueuedDeployments &&
+          (phaseState.allowedPhase === undefined ||
+            phaseState.deployedPhases.has(phaseState.allowedPhase)) &&
+          !this.hasActiveOrPendingInstallation(sourceModId, undefined, scope)
         ) {
           log("debug", "All phases complete", { sourceModId });
           return resolve();
@@ -3313,19 +3632,20 @@ class InstallManager {
           // Kick off downloads for optionals the user selected after the initial gather (un-ignored
           // mid-install); handleDownloadFinished then installs them at OPTIONAL_PHASE. Without this
           // they sit pending and block isComplete forever.
-          this.driveSelectedOptionals(api, sourceModId);
+          this.driveSelectedOptionals(api, sourceModId, scope);
 
           const collectionStatus = this.checkCollectionPhaseStatus(
             api,
             sourceModId,
             phaseState.allowedPhase ?? 0,
+            scope,
           );
 
           const currentPhaseComplete = collectionStatus.phaseComplete;
           if (
             !currentPhaseComplete &&
             collectionStatus.needsRequeue &&
-            !this.hasActiveOrPendingInstallation(sourceModId)
+            !this.hasActiveOrPendingInstallation(sourceModId, undefined, scope)
           ) {
             // Requeue downloaded mods if phase is not complete and there are no active installations
             // This handles cases where downloads finish after installations start, or MD5 lookups complete late
@@ -3334,20 +3654,29 @@ class InstallManager {
               sourceModId,
               collectionStatus.allMods,
               phaseState.allowedPhase ?? 0,
+              scope,
             );
           }
-          if (!hasQueuedDeployments && !this.hasActiveOrPendingInstallation(sourceModId)) {
+          if (!hasQueuedDeployments) {
             if (phaseState.deployedPhases.has(phaseState.allowedPhase ?? 0)) {
               // the walk is about to look for somewhere to go - make the trailing optional phase
               // reachable first if its members need no download
-              this.admitSettledOptionalPhase(sourceModId, api);
+              this.admitSettledOptionalPhase(sourceModId, api, scope);
               // Phase already deployed, maybe advance
-              this.maybeAdvancePhase(sourceModId, api);
+              this.maybeAdvancePhase(sourceModId, api, scope);
+            } else if (phaseState.allowedPhase !== undefined) {
+              this.scheduleDeployOnPhaseSettled(
+                api,
+                sourceModId,
+                phaseState.allowedPhase,
+                false,
+                scope,
+              );
             } else {
-              this.scheduleDeployOnPhaseSettled(api, sourceModId, phaseState.allowedPhase ?? 0);
+              this.admitSettledOptionalPhase(sourceModId, api, scope);
             }
           }
-          const canStartTasks = this.canStartInstallationTasks(sourceModId);
+          const canStartTasks = this.canStartInstallationTasks(sourceModId, undefined, scope);
           const active = this.mActiveInstalls.size;
           const pendingInstalls = this.mPendingInstalls.size;
           if (canStartTasks) {
@@ -3355,17 +3684,18 @@ class InstallManager {
             const pending = pendingTasks ? pendingTasks.length : 0;
             if (active === 0 && pending === 0) {
               if (pendingInstalls > 0) {
-                this.maybeAdvancePhase(sourceModId, api);
+                this.maybeAdvancePhase(sourceModId, api, scope);
               } else {
                 this.reQueueDownloadedMods(
                   api,
                   sourceModId,
                   collectionStatus.allMods,
                   phaseState.allowedPhase ?? 0,
+                  scope,
                 );
               }
             } else if (active === 0 && pendingInstalls > 0) {
-              this.startPendingForPhase(sourceModId, phaseState.allowedPhase ?? 0);
+              this.startPendingForPhase(sourceModId, phaseState.allowedPhase ?? 0, scope);
             }
           }
           setTimeout(poll, POLL_MS);
@@ -3382,158 +3712,98 @@ class InstallManager {
     options: {
       phase?: number; // Specific phase to poll (for deploy)
     },
+    scope = this.dependencies(),
   ): Promise<void> {
-    const owner = this.mPhaseTracker.get(sourceModId);
-    const cancelOwner = this.mDependencyInstalls[sourceModId];
-    const attempt = this.mDependencyAttempts.get(sourceModId);
-    const profileId = this.dependencyProfileId(api, sourceModId);
+    const owner = scope.phases.get(sourceModId);
+    const cancelOwner = scope.cancel[sourceModId];
+    const attempt = scope.attempts.get(sourceModId);
+    const profileId = this.dependencyProfileId(api, sourceModId, scope);
     const gameId = attempt?.gameId ?? profileById(api.getState(), profileId)?.gameId;
     const isProfileAvailable = () =>
-      profileId === undefined ||
-      (gameId !== undefined && profileById(api.getState(), profileId)?.gameId === gameId);
+      profileId !== undefined &&
+      gameId !== undefined &&
+      profileById(api.getState(), profileId)?.gameId === gameId &&
+      !profileById(api.getState(), profileId)?.pendingRemove;
     const isCurrentAttempt = () =>
-      this.mPhaseTracker.get(sourceModId) === owner &&
-      this.mDependencyInstalls[sourceModId] === cancelOwner &&
+      scope.phases.get(sourceModId) === owner &&
+      scope.cancel[sourceModId] === cancelOwner &&
       (attempt === undefined || this.isCurrentDependencyAttempt(attempt));
     const POLL_MS = 500;
     // If no progress is made for this duration, consider the phase stalled.
     const STALL_TIMEOUT_MS = 5 * 60 * 1000;
 
-    let hasDeployed = false;
-    return new Promise<void>((resolve) => {
+    const phase = options.phase ?? owner?.allowedPhase ?? 0;
+    if (!owner || !cancelOwner || phase > (owner.allowedPhase ?? phase)) return Promise.resolve();
+    const ready = () =>
+      isCurrentAttempt() &&
+      isProfileAvailable() &&
+      owner.downloadsFinished.has(phase) &&
+      (owner.activeByPhase.get(phase) ?? 0) === 0 &&
+      !owner.pendingByPhase.get(phase)?.length &&
+      this.checkCollectionPhaseStatus(api, sourceModId, phase, scope).phaseComplete;
+
+    return new Promise<void>((resolve, reject) => {
       let lastProgressTime = Date.now();
-      let lastTerminalCount = this.getTerminalModCount(api, sourceModId);
-
+      let lastTerminalCount = this.getTerminalModCount(api, sourceModId, scope);
       const poll = () => {
-        const phaseState = this.mPhaseTracker.get(sourceModId);
-        if (!phaseState || !isCurrentAttempt()) {
+        if (!isCurrentAttempt() || !isProfileAvailable() || owner.deployedPhases.has(phase)) {
           return resolve();
         }
-
-        // Check if the dependency installation has been cancelled
-        // If mDependencyInstalls entry is missing, installation was cancelled and cleaned up
-        if (!this.mDependencyInstalls[sourceModId]) {
-          log("debug", "Stopping phase polling - dependency installation cancelled", {
-            sourceModId,
-          });
-          return resolve();
-        }
-
-        if (!isProfileAvailable()) {
-          phaseState.isDeploying = false;
-          return resolve();
-        }
-
-        // Progress-aware stall detection — reset timer whenever a mod
-        // reaches a terminal state.
-        const currentTerminalCount = this.getTerminalModCount(api, sourceModId);
-        if (currentTerminalCount > lastTerminalCount) {
-          lastTerminalCount = currentTerminalCount;
+        const count = this.getTerminalModCount(api, sourceModId, scope);
+        if (count > lastTerminalCount) {
           lastProgressTime = Date.now();
+          lastTerminalCount = count;
         }
-
         if (Date.now() - lastProgressTime > STALL_TIMEOUT_MS) {
-          log("warn", "Phase settlement stalled, resolving", {
-            sourceModId,
-            phase: options.phase,
-            stallMs: Date.now() - lastProgressTime,
-            terminalCount: lastTerminalCount,
-          });
-          if (phaseState) {
-            phaseState.isDeploying = false;
+          return reject(new ProcessCanceled("Collection phase settlement stalled"));
+        }
+        if (owner.isDeploying || !ready()) {
+          if (!owner.isDeploying) {
+            this.startPendingForPhase(sourceModId, phase, scope);
+            const status = this.checkCollectionPhaseStatus(api, sourceModId, phase, scope);
+            if (status.needsRequeue)
+              this.reQueueDownloadedMods(api, sourceModId, status.allMods, phase, scope);
           }
-          return resolve();
+          setTimeout(poll, POLL_MS);
+          return;
         }
 
-        // Determine which phase we're checking
-        const checkPhase = options.phase ?? phaseState.allowedPhase ?? 0;
-
-        // log('debug', 'Polling phase settlement', {
-        //   sourceModId,
-        //   phase: checkPhase,
-        //   optionsPhase: options.phase,
-        //   allowedPhase: phaseState.allowedPhase,
-        //   activeInstallations: active,
-        //   pendingInstallations: pending,
-        //   deployOnSettle: options.deployOnSettle
-        // });
-
-        // Check collection completion status
-        const collectionStatus = this.checkCollectionPhaseStatus(api, sourceModId, checkPhase);
-        const existing = phaseState?.deploymentPromises.get(checkPhase);
-        if (existing?.deployOnSettle && !hasDeployed) {
-          // CRITICAL: Block new installations during deployment to prevent file conflicts.
-          // Removing this check causes race conditions. See docs/mod-management/collections.md.
-          if (phaseState) {
-            phaseState.isDeploying = true;
+        owner.isDeploying = true;
+        let finished = false;
+        const cancel = () => finish(new UserCanceled());
+        const finish = (err?: Error) => {
+          if (finished) return;
+          finished = true;
+          this.mPhaseRequests.delete(finish);
+          attempt?.abort.signal.removeEventListener("abort", cancel);
+          owner.isDeploying = false;
+          if (!isCurrentAttempt()) return resolve();
+          if (!err && ready()) owner.deployedPhases.add(phase);
+          if (err) return reject(err);
+          for (const pending of owner.pendingByPhase.keys()) {
+            this.startPendingForPhase(sourceModId, pending, scope);
           }
-
-          // Deploy mods for this phase
-          toPromise((cb) => api.events.emit("deploy-mods", cb, profileId))
-            .then(() => {
-              if (!isCurrentAttempt()) return resolve();
-              if (!isProfileAvailable()) {
-                phaseState.isDeploying = false;
-                return resolve();
-              }
-              if (phaseState) {
-                phaseState.isDeploying = false;
-                phaseState.deployedPhases.add(checkPhase);
-                // Start any installations that were queued during deployment
-                hasDeployed = true;
-                setTimeout(poll, POLL_MS);
-              }
-              resolve();
-            })
-            .catch((err) => {
-              if (!isCurrentAttempt()) return resolve();
-              if (!isProfileAvailable()) {
-                phaseState.isDeploying = false;
-                return resolve();
-              }
-              log("warn", "deploy-mods failed after phase settle", {
-                sourceModId,
-                phase: checkPhase,
-                error: err?.message,
-              });
-              if (phaseState) {
-                phaseState.isDeploying = false;
-                // Start any installations that were queued during deployment, even if deployment failed
-                this.startPendingForPhase(sourceModId, checkPhase);
-              }
-              resolve(); // Resolve anyway to avoid hanging
+          if (owner.deployedPhases.has(phase)) this.maybeAdvancePhase(sourceModId, api, scope);
+          resolve();
+        };
+        attempt?.abort.signal.addEventListener("abort", cancel, { once: true });
+        try {
+          if (attempt)
+            this.mPhaseRequests.set(finish, {
+              attempt,
+              profileId,
+              phase,
+              ready: () => !finished && owner.isDeploying && ready(),
             });
-        } else {
-          if (collectionStatus.phaseComplete) {
-            if (phaseState) {
-              phaseState.isDeploying = false;
-              // Start any installations that were queued during deployment
-              phaseState.deployedPhases.add(checkPhase);
-              this.startPendingForPhase(sourceModId, checkPhase);
-              this.maybeAdvancePhase(sourceModId, api);
-            }
-            resolve();
-          } else if (
-            !collectionStatus.phaseComplete &&
-            collectionStatus.needsRequeue &&
-            !this.hasActiveOrPendingInstallation(sourceModId)
+          if (
+            !api.events.emit("deploy-mods", finish, profileId, undefined, { failOnError: true })
           ) {
-            // Requeue downloaded mods if phase is not complete and there are no active installations
-            // This handles cases where downloads finish after installations start, or MD5 lookups complete late
-            this.reQueueDownloadedMods(api, sourceModId, collectionStatus.allMods, checkPhase);
-            // Continue polling after re-queue
-            setTimeout(poll, POLL_MS);
-          } else {
-            if (this.mActiveInstalls.size === 0 && this.mPendingInstalls.size > 0) {
-              // Start any pending installations if none are active
-              this.startPendingForPhase(sourceModId, checkPhase);
-            }
-            setTimeout(poll, POLL_MS);
+            finish(new ProcessCanceled("No deployment handler is available"));
           }
+        } catch (err) {
+          finish(unknownToError(err));
         }
       };
-
-      // Start polling
       poll();
     });
   }
@@ -3543,6 +3813,7 @@ class InstallManager {
     api: IExtensionApi,
     sourceModId: string,
     phase: number,
+    scope = this.dependencies(),
   ): {
     phaseComplete: boolean;
     needsRequeue: boolean;
@@ -3551,12 +3822,12 @@ class InstallManager {
     modsNeedingRequeue: number;
   } {
     const state = api.getState();
-    const profileId = this.dependencyProfileId(api, sourceModId);
+    const profileId = this.dependencyProfileId(api, sourceModId, scope);
     const profile = profileById(state, profileId);
     const sessionId = generateCollectionSessionId(sourceModId, profile?.id);
     const activeCollectionSession = getCollectionSessionById(state, sessionId);
 
-    if (!activeCollectionSession) {
+    if (!activeCollectionSession || activeCollectionSession.gameId !== scope.gameId) {
       return {
         phaseComplete: true,
         needsRequeue: false,
@@ -3570,7 +3841,7 @@ class InstallManager {
     const allMods = Object.values(mods);
     const currentPhaseMods = getModsByPhase(allMods, phase);
 
-    const phaseComplete = isCollectionPhaseComplete(api.getState(), phase);
+    const phaseComplete = currentPhaseMods.every((mod) => isTerminalMemberStatus(mod.status));
 
     // Only count downloaded mods from the current phase being checked
     const allDownloadedMods = currentPhaseMods.filter((mod: any) => mod.status === "downloaded");
@@ -3587,7 +3858,7 @@ class InstallManager {
     const downloads = state.persistent.downloads.files;
     let modsNeedingRequeue = 0;
 
-    const phaseState = this.mPhaseTracker.get(sourceModId);
+    const phaseState = scope.phases.get(sourceModId);
     const cache = phaseState?.downloadLookupCache;
 
     allDownloadedMods.forEach((mod: any) => {
@@ -3605,23 +3876,23 @@ class InstallManager {
         } else {
           // This is probably a bundled mod - use full lookup
           downloadId = getReadyDownloadId(state, reference, (id) =>
-            this.hasActiveOrPendingInstallation(sourceModId, id),
+            this.hasActiveOrPendingInstallation(sourceModId, id, scope),
           );
         }
         if (downloadId && !dependencyArchive(downloads[downloadId], reference.gameId, state)) {
           // O(n) lookup if cached downloadId is invalid
           downloadId = getReadyDownloadId(state, reference, (id) =>
-            this.hasActiveOrPendingInstallation(sourceModId, id),
+            this.hasActiveOrPendingInstallation(sourceModId, id, scope),
           );
         }
-        if (downloadId && this.hasActiveOrPendingInstallation(sourceModId, downloadId)) {
+        if (downloadId && this.hasActiveOrPendingInstallation(sourceModId, downloadId, scope)) {
           downloadId = null; // Invalidate if already installing
         }
       } else {
         // Fallback to slow O(n) lookup if cache doesn't exist yet
         // This shouldn't happen often since cache is built as downloads finish
         downloadId = getReadyDownloadId(state, reference, (id) =>
-          this.hasActiveOrPendingInstallation(sourceModId, id),
+          this.hasActiveOrPendingInstallation(sourceModId, id, scope),
         );
       }
 
@@ -3630,7 +3901,7 @@ class InstallManager {
         const download = downloads[downloadId];
         if (
           (download?.state === "finished" &&
-            !this.hasActiveOrPendingInstallation(sourceModId, downloadId)) ||
+            !this.hasActiveOrPendingInstallation(sourceModId, downloadId, scope)) ||
           (this.mActiveInstalls.size === 0 && this.mPendingInstalls.size > 0)
         ) {
           modsNeedingRequeue++;
@@ -3653,12 +3924,16 @@ class InstallManager {
    * for the collection session associated with sourceModId.
    * Used by the stall-detection logic in pollAllPhasesComplete.
    */
-  private getTerminalModCount(api: IExtensionApi, sourceModId: string): number {
+  private getTerminalModCount(
+    api: IExtensionApi,
+    sourceModId: string,
+    scope = this.dependencies(),
+  ): number {
     const state = api.getState();
-    const profileId = this.dependencyProfileId(api, sourceModId);
+    const profileId = this.dependencyProfileId(api, sourceModId, scope);
     const sessionId = generateCollectionSessionId(sourceModId, profileId);
     const session = getCollectionSessionById(state, sessionId);
-    if (!session?.mods) {
+    if (!session?.mods || session.gameId !== scope.gameId) {
       return 0;
     }
 
@@ -3667,23 +3942,20 @@ class InstallManager {
   }
 
   // Helper to check if an archiveId has pending or active installations
-  private hasActiveOrPendingInstallation(sourceModId: string, archiveId?: string): boolean {
-    let hasPending = false;
+  private hasActiveOrPendingInstallation(
+    sourceModId: string,
+    archiveId?: string,
+    scope = this.dependencies(),
+  ): boolean {
     if (!archiveId) {
-      return this.mPendingInstalls.size > 0 || this.mActiveInstalls.size > 0;
+      const prefix = dependencyOwnerKey(scope.gameId, sourceModId) + ":";
+      return (
+        Array.from(this.mPendingInstalls.keys()).some((key) => key.startsWith(prefix)) ||
+        Array.from(this.mActiveInstalls.keys()).some((key) => key.startsWith(prefix))
+      );
     }
-    const installKey = this.generateDependencyInstallKey(sourceModId, archiveId);
-    if (this.mPendingInstalls.get(installKey)) {
-      hasPending = true;
-    }
-    let hasActive = false;
-    for (const [, activeInstall] of this.mActiveInstalls.entries()) {
-      if (activeInstall.archiveId === archiveId) {
-        hasActive = true;
-        break;
-      }
-    }
-    return hasPending || hasActive;
+    const installKey = this.generateDependencyInstallKey(sourceModId, archiveId, scope);
+    return this.mPendingInstalls.has(installKey) || this.mActiveInstalls.has(installKey);
   }
 
   // Helper to re-queue downloaded mods
@@ -3692,8 +3964,9 @@ class InstallManager {
     sourceModId: string,
     allMods: ICollectionModInstallInfo[],
     currentPhase: number,
+    scope = this.dependencies(),
   ): void {
-    const phaseState = this.mPhaseTracker.get(sourceModId);
+    const phaseState = scope.phases.get(sourceModId);
     if (!phaseState) {
       return;
     }
@@ -3701,7 +3974,7 @@ class InstallManager {
     const state = api.getState();
     const downloads = state.persistent.downloads.files;
     const gameId =
-      this.mDependencyAttempts.get(sourceModId)?.gameId ??
+      scope.attempts.get(sourceModId)?.gameId ??
       getCollectionActiveSession(state)?.gameId ??
       activeGameId(state);
 
@@ -3730,7 +4003,11 @@ class InstallManager {
       const downloadState = downloads[downloadId]?.state;
       log("debug", "Download state check", { downloadId, downloadState });
       if (downloads[downloadId].state === "finished") {
-        const hasPendingOrActive = this.hasActiveOrPendingInstallation(sourceModId, downloadId);
+        const hasPendingOrActive = this.hasActiveOrPendingInstallation(
+          sourceModId,
+          downloadId,
+          scope,
+        );
 
         // Check if mod is already installed with matching installer choices and patches
         const mods = api.getState().persistent.mods[gameId] ?? {};
@@ -3748,14 +4025,20 @@ class InstallManager {
         });
         if (!hasPendingOrActive && !existingMod) {
           log("info", "Requeuing download for installation", { downloadId });
-          const success = this.handleDownloadFinished(api, downloadId, sourceModId);
+          const success = this.handleDownloadFinished(
+            api,
+            downloadId,
+            sourceModId,
+            undefined,
+            scope.gameId,
+          );
           if (success) {
             anyQueued = true;
           } else {
             log("debug", "Requeue failed - collection not currently installing", { downloadId });
           }
         } else if (!hasPendingOrActive && existingMod) {
-          const installKey = this.generateDependencyInstallKey(sourceModId, downloadId);
+          const installKey = this.generateDependencyInstallKey(sourceModId, downloadId, scope);
           this.mPendingInstalls.delete(installKey);
           this.mActiveInstalls.delete(installKey);
           // the mod exists with the wanted install spec: settle the member on the session's own
@@ -3765,6 +4048,7 @@ class InstallManager {
             { type: "installed", modId: existingMod.id },
             modRuleId(mod.rule),
             sourceModId,
+            scope,
           );
           api.events.emit(
             "did-install-mod",
@@ -3797,7 +4081,7 @@ class InstallManager {
         // If all required mods are complete and phase not already deployed, schedule deployment
         if (completion && !phaseState.deployedPhases.has(checkPhase)) {
           // Schedule deployment which will mark the phase as deployed when it completes
-          this.scheduleDeployOnPhaseSettled(api, sourceModId, checkPhase);
+          this.scheduleDeployOnPhaseSettled(api, sourceModId, checkPhase, false, scope);
         }
       });
     }
@@ -3808,8 +4092,8 @@ class InstallManager {
         const lowestPhase = Math.min(...Array.from(downloadedPhases));
         phaseState.allowedPhase = lowestPhase;
         downloadedPhases.forEach((p) => phaseState.downloadsFinished.add(p));
-        this.startPendingForPhase(sourceModId, lowestPhase);
-        this.maybeAdvancePhase(sourceModId, api);
+        this.startPendingForPhase(sourceModId, lowestPhase, scope);
+        this.maybeAdvancePhase(sourceModId, api, scope);
       } else {
         // Phase already initialized, just ensure downloads are marked and try to advance
         downloadedPhases.forEach((p) => {
@@ -3818,8 +4102,8 @@ class InstallManager {
           }
         });
         // Try to start any pending installations and advance phases
-        this.startPendingForPhase(sourceModId, phaseState.allowedPhase);
-        this.maybeAdvancePhase(sourceModId, api);
+        this.startPendingForPhase(sourceModId, phaseState.allowedPhase, scope);
+        this.maybeAdvancePhase(sourceModId, api, scope);
       }
     }
   }
@@ -3829,69 +4113,93 @@ class InstallManager {
     return phaseState?.deployedPhases.has(phase) ?? false;
   }
 
-  public markPhaseDeployed(sourceModId: string, phase: number): void {
-    this.mPhaseTracker.ensure(sourceModId);
-    const phaseState = this.mPhaseTracker.get(sourceModId);
-    phaseState.deployedPhases.add(phase);
+  private undeployedPrerequisites(state: IInstallPhaseEntry, phase: number) {
+    const phases = new Set([
+      ...state.downloadsFinished,
+      ...state.activeByPhase.keys(),
+      ...state.pendingByPhase.keys(),
+      ...state.deploymentPromises.keys(),
+    ]);
+    return Array.from(phases)
+      .filter((p) => p < phase && !state.deployedPhases.has(p))
+      .sort((a, b) => a - b);
   }
 
-  // Schedule a deploy once all installers for a specific phase have finished
+  public async awaitPreviousPhaseDeployment(
+    api: IExtensionApi,
+    collection: IInstallationDetails["collection"],
+  ) {
+    const { sourceModId, phase: current } = collection;
+    const installer = this.mCollectionInstallers.get(collection);
+    const attempt = installer?.attempt;
+    const scope = this.dependencies(attempt?.gameId);
+    if (
+      installer &&
+      (this.mActiveInstalls.get(installer.installId) !== installer ||
+        !attempt ||
+        !this.isCurrentDependencyAttempt(attempt) ||
+        attempt.sourceModId !== sourceModId)
+    ) {
+      throw new UserCanceled();
+    }
+    const state = scope.phases.get(sourceModId);
+    if (!state) return;
+    for (const previous of this.undeployedPrerequisites(state, current)) {
+      if (state.deployedPhases.has(previous)) continue;
+      if (installer) installer.waitingForPhase = previous;
+      try {
+        await this.scheduleDeployOnPhaseSettled(api, sourceModId, previous, false, scope);
+      } finally {
+        if (installer) installer.waitingForPhase = undefined;
+      }
+      if (scope.phases.get(sourceModId) !== state || !state.deployedPhases.has(previous)) {
+        throw new UserCanceled();
+      }
+    }
+  }
+
   public scheduleDeployOnPhaseSettled(
     api: IExtensionApi,
     sourceModId: string,
-    phase: number,
-    deployOnSettle?: boolean,
+    phase?: number,
+    deployOnSettle = true,
+    scope = this.dependencies(),
   ): Promise<void> | undefined {
-    this.mPhaseTracker.ensure(sourceModId);
-    const state = this.mPhaseTracker.get(sourceModId);
-    if (state.deployedPhases.has(phase)) {
-      // Phase already deployed, nothing to do
+    const state = scope.phases.get(sourceModId);
+    phase ??= state?.allowedPhase;
+    if (
+      !state ||
+      phase === undefined ||
+      state.deployedPhases.has(phase) ||
+      (state.allowedPhase !== undefined && phase > state.allowedPhase)
+    )
       return;
+    if (state.deploymentFailure) {
+      if (!deployOnSettle || state.deploymentFailure.phase !== phase) return;
+      state.deploymentFailure = undefined;
     }
+    const existing = state.deploymentPromises.get(phase);
+    if (existing) return existing.deploymentPromise;
 
-    // Only schedule deployment for phases that are allowed to be processed
-    if (state.allowedPhase !== undefined && phase > state.allowedPhase) {
-      return;
-    }
-
-    if (state.deploymentPromises?.has(phase)) {
-      const existing = state.deploymentPromises.get(phase);
-      if (deployOnSettle && !existing?.deployOnSettle) {
-        state.deploymentPromises.set(phase, {
-          deploymentPromise: existing.deploymentPromise,
-          deployOnSettle: true,
-        });
-      }
-      // Return the existing promise so callers can await it
-      return existing?.deploymentPromise;
-    }
-
-    // Track deployment promise so we can wait for it before cleanup
-    const deploymentPromise = Promise.resolve(
-      this.pollPhaseSettlement(api, sourceModId, { phase })
-        .catch((err: unknown) => {
-          log("warn", "Error during scheduled phase deployment", {
-            sourceModId,
-            phase,
-            error: unknownToError(err).message,
-          });
-        })
-        .finally(() => {
-          // Remove this promise from the array when it completes
-          const phaseState = this.mPhaseTracker.get(sourceModId);
-          if (phaseState === state) {
-            phaseState.deploymentPromises?.delete(phase);
-          }
-        }),
-    );
-
-    // Add to tracked deployment promises
-    if (!state.deploymentPromises) {
-      state.deploymentPromises = new Map<number, IDeploymentDetails>();
-    }
-    state.deploymentPromises.set(phase, {
-      deploymentPromise,
-      deployOnSettle: deployOnSettle ?? false,
+    // Publish the promise before even an already settled phase can poll.
+    const deploymentPromise = Promise.resolve()
+      .then(() => {
+        if (scope.phases.get(sourceModId) === state) {
+          return this.pollPhaseSettlement(api, sourceModId, { phase }, scope);
+        }
+      })
+      .catch((err) => {
+        state.deploymentFailure = { phase, error: unknownToError(err) };
+        throw err;
+      })
+      .finally(() => state.deploymentPromises.delete(phase));
+    state.deploymentPromises.set(phase, { deploymentPromise, deployOnSettle });
+    void deploymentPromise.catch((err) => {
+      log("warn", "Collection phase deployment failed", {
+        sourceModId,
+        phase,
+        error: unknownToError(err).message,
+      });
     });
     return deploymentPromise;
   }
@@ -3901,26 +4209,31 @@ class InstallManager {
    * PENDING - i.e. un-ignored AFTER the install's initial dependency gather, so they were never
    * gathered into the pass and nothing else will download them. Called each completion-poll tick
    * (sibling of reQueueDownloadedMods, which re-drives already-downloaded members). Only triggers the
-   * download/import (guarded by mOptionalDownloadsInFlight + the "downloading" status write), then
+   * download/import (guarded by optionalDownloads + the "downloading" status write), then
    * hands the resulting download to handleDownloadFinished, which queues the install at
    * OPTIONAL_PHASE for maybeAdvancePhase - so the optional flows through the normal phase engine,
    * not a separate recommendations pass. Handles both nexus downloads and bundled (localPath)
    * archives. Fire-and-forget; a failure settles the member so it drops out of the completion
    * denominator instead of stalling.
    */
-  private driveSelectedOptionals(api: IExtensionApi, sourceModId: string): void {
-    const attempt = this.mDependencyAttempts.get(sourceModId);
-    const phaseOwner = this.mPhaseTracker.get(sourceModId);
+  private driveSelectedOptionals(
+    api: IExtensionApi,
+    sourceModId: string,
+    scope = this.dependencies(),
+  ): void {
+    const attempt = scope.attempts.get(sourceModId);
+    const phaseOwner = scope.phases.get(sourceModId);
     const isCurrentAttempt = () =>
-      this.mPhaseTracker.get(sourceModId) === phaseOwner &&
+      scope.phases.get(sourceModId) === phaseOwner &&
       (attempt === undefined || this.isCurrentDependencyAttempt(attempt));
     const state = api.getState();
     const session = getCollectionActiveSession(state);
     if (
       session === undefined ||
       session.collectionId !== sourceModId ||
-      (this.mDependencyAttempts.has(sourceModId) &&
-        session.profileId !== this.dependencyProfileId(api, sourceModId))
+      session.gameId !== scope.gameId ||
+      (scope.attempts.has(sourceModId) &&
+        session.profileId !== this.dependencyProfileId(api, sourceModId, scope))
     ) {
       return;
     }
@@ -3948,13 +4261,13 @@ class InstallManager {
       let bundledDep: IDependency;
       const key = modRuleId(rule);
       const owner = attempt ?? phaseOwner;
-      if (owner === undefined || this.mOptionalDownloadsInFlight.get(key) === owner) {
+      if (owner === undefined || scope.optionalDownloads.get(key) === owner) {
         continue;
       }
-      this.mOptionalDownloadsInFlight.set(key, owner);
+      scope.optionalDownloads.set(key, owner);
       const clearInFlight = () => {
-        if (this.mOptionalDownloadsInFlight.get(key) === owner) {
-          this.mOptionalDownloadsInFlight.delete(key);
+        if (scope.optionalDownloads.get(key) === owner) {
+          scope.optionalDownloads.delete(key);
         }
       };
       // mark downloading up front so a subsequent poll tick doesn't re-select it before the async
@@ -3964,6 +4277,7 @@ class InstallManager {
         { type: "status", status: "downloading" },
         key,
         sourceModId,
+        scope,
       );
       gatherDependencies(
         [rule],
@@ -3998,7 +4312,7 @@ class InstallManager {
             dep.reference,
             api,
             dep.lookupResults[0].value,
-            () => !isCurrentAttempt() || !this.mDependencyInstalls[sourceModId],
+            () => !isCurrentAttempt() || !scope.cancel[sourceModId],
             dep.extra?.fileName,
             parentCollection,
           );
@@ -4015,6 +4329,7 @@ class InstallManager {
               downloadId,
               sourceModId,
               this.mBundledArchives.get(bundledDep),
+              scope.gameId,
             );
           }
         })
@@ -4023,12 +4338,13 @@ class InstallManager {
           if (!isCurrentAttempt()) return;
           // leave a canceled/torn-down install alone; otherwise settle failed so the member becomes
           // terminal and stops blocking completion.
-          if (!(err instanceof UserCanceled) && this.mDependencyInstalls[sourceModId]) {
+          if (!(err instanceof UserCanceled) && scope.cancel[sourceModId]) {
             this.writeCollectionSession(
               rule.reference,
               { type: "status", status: "failed" },
               key,
               sourceModId,
+              scope,
             );
           }
         });
@@ -4041,9 +4357,14 @@ class InstallManager {
    * completeness/deployment walk. Callers that could mark a later phase first must establish
    * ordering themselves (see admitSettledOptionalPhase).
    */
-  private markPhaseDownloadsFinished(sourceModId: string, phase: number, api: IExtensionApi) {
-    this.mPhaseTracker.ensure(sourceModId);
-    const state = this.mPhaseTracker.get(sourceModId);
+  private markPhaseDownloadsFinished(
+    sourceModId: string,
+    phase: number,
+    api: IExtensionApi,
+    scope = this.dependencies(),
+  ) {
+    scope.phases.ensure(sourceModId);
+    const state = scope.phases.get(sourceModId);
     state.downloadsFinished.add(phase);
 
     // Initialize allowed phase to the first finished phase if not set
@@ -4052,33 +4373,57 @@ class InstallManager {
       // We can't be at this phase without the earlier ones being done, so mark the collection's
       // real earlier phases finished (the tracker iterates the actual phase set, never integer
       // 0..phase, so the OPTIONAL_PHASE sentinel never enumerates).
-      const gameId =
-        this.mDependencyAttempts.get(sourceModId)?.gameId ?? activeGameId(api.getState());
+      const gameId = scope.attempts.get(sourceModId)?.gameId ?? activeGameId(api.getState());
       const rules = api.getState().persistent.mods[gameId]?.[sourceModId]?.rules ?? [];
-      this.mPhaseTracker.markPhasesBeforeFinished(sourceModId, phase, rules);
-      this.startPendingForPhase(sourceModId, phase);
+      scope.phases.markPhasesBeforeFinished(sourceModId, phase, rules);
+      this.startPendingForPhase(sourceModId, phase, scope);
     }
 
-    this.maybeAdvancePhase(sourceModId, api);
+    this.maybeAdvancePhase(sourceModId, api, scope);
   }
 
-  private startPendingForPhase(sourceModId: string, phase: number) {
-    const phaseState = this.mPhaseTracker.get(sourceModId);
+  // Resumed phases may be complete on disk but still need their first deployment.
+  private canAdmitPhase(sourceModId: string, phase: number, scope: GameDependencies) {
+    const state = scope.phases.get(sourceModId);
+    if (
+      !state ||
+      state.deploymentFailure ||
+      state.isDeploying ||
+      phase > (state.allowedPhase ?? -1)
+    )
+      return false;
+    if (this.mApi.getState().persistent.mods[scope.gameId]?.[sourceModId]?.type !== "collection")
+      return true;
+    const [previous] = this.undeployedPrerequisites(state, phase);
+    if (previous === undefined) return true;
+    this.scheduleDeployOnPhaseSettled(this.mApi, sourceModId, previous, false, scope);
+    return false;
+  }
+
+  private startPendingForPhase(sourceModId: string, phase: number, scope = this.dependencies()) {
+    const phaseState = scope.phases.get(sourceModId);
     if (!phaseState) {
       // Phase state was cleaned up, nothing to start
       return;
     }
 
     const tasks = phaseState.pendingByPhase.get(phase) ?? [];
-    if (tasks.length === 0 || !this.canStartInstallationTasks(sourceModId)) {
+    if (
+      tasks.length === 0 ||
+      !this.canStartInstallationTasks(sourceModId, undefined, scope) ||
+      !this.canAdmitPhase(sourceModId, phase, scope)
+    )
       return;
-    }
     // Drain queue for this phase
     phaseState.pendingByPhase.set(phase, []);
     tasks.forEach((run) => run());
   }
 
-  private canStartInstallationTasks(sourceModId: string, allowOptional?: boolean): boolean {
+  private canStartInstallationTasks(
+    sourceModId: string,
+    allowOptional?: boolean,
+    scope = this.dependencies(),
+  ): boolean {
     const state = this.mApi.getState();
     const installWhileDownloading = getSafe(
       state,
@@ -4088,7 +4433,7 @@ class InstallManager {
     if (installWhileDownloading) {
       return true;
     }
-    const profileId = this.dependencyProfileId(this.mApi, sourceModId);
+    const profileId = this.dependencyProfileId(this.mApi, sourceModId, scope);
     const sessionId = generateCollectionSessionId(sourceModId, profileId);
     if (!sessionId) {
       // No active collection session, allow installations.
@@ -4119,8 +4464,12 @@ class InstallManager {
    * ignored, while an absent required member was classified "existing" (installed and enabled) and
    * reconstructs as terminal.
    */
-  private admitSettledOptionalPhase(sourceModId: string, api: IExtensionApi): void {
-    const phaseState = this.mPhaseTracker.get(sourceModId);
+  private admitSettledOptionalPhase(
+    sourceModId: string,
+    api: IExtensionApi,
+    scope = this.dependencies(),
+  ): void {
+    const phaseState = scope.phases.get(sourceModId);
     // already admitted - skip the scan, which would otherwise repeat on every 500ms tick
     if (phaseState === undefined || phaseState.downloadsFinished.has(OPTIONAL_PHASE)) {
       return;
@@ -4130,8 +4479,9 @@ class InstallManager {
     if (
       session === undefined ||
       session.collectionId !== sourceModId ||
-      (this.mDependencyAttempts.has(sourceModId) &&
-        session.profileId !== this.dependencyProfileId(api, sourceModId))
+      session.gameId !== scope.gameId ||
+      (scope.attempts.has(sourceModId) &&
+        session.profileId !== this.dependencyProfileId(api, sourceModId, scope))
     ) {
       return;
     }
@@ -4164,7 +4514,7 @@ class InstallManager {
     // The bookkeeping a download event performs. Going through it rather than adding to
     // downloadsFinished directly is load-bearing: it also initialises allowedPhase, without which
     // the walk bails at "awaiting first finished phase" forever when the round gathered nothing.
-    this.markPhaseDownloadsFinished(sourceModId, OPTIONAL_PHASE, api);
+    this.markPhaseDownloadsFinished(sourceModId, OPTIONAL_PHASE, api, scope);
   }
 
   /**
@@ -4172,13 +4522,18 @@ class InstallManager {
    * non-terminal wedges completion forever. Settles every still non-terminal member as failed
    * (terminal, revertible on retry) so the collection completes visibly ("N mods failed").
    */
-  private failOutstandingMembers(api: IExtensionApi, sourceModId: string): void {
+  private failOutstandingMembers(
+    api: IExtensionApi,
+    sourceModId: string,
+    scope = this.dependencies(),
+  ): void {
     const session = getCollectionActiveSession(api.getState());
     if (
       session === undefined ||
       session.collectionId !== sourceModId ||
-      (this.mDependencyAttempts.has(sourceModId) &&
-        session.profileId !== this.dependencyProfileId(api, sourceModId))
+      session.gameId !== scope.gameId ||
+      (scope.attempts.has(sourceModId) &&
+        session.profileId !== this.dependencyProfileId(api, sourceModId, scope))
     ) {
       return;
     }
@@ -4191,14 +4546,16 @@ class InstallManager {
           mod.rule.reference,
           { type: "status", status: "failed" },
           ruleId,
+          sourceModId,
+          scope,
         );
       }
     });
   }
 
-  private maybeAdvancePhase(sourceModId: string, api: IExtensionApi) {
+  private maybeAdvancePhase(sourceModId: string, api: IExtensionApi, scope = this.dependencies()) {
     const state = this.mApi.getState();
-    const phaseState = this.mPhaseTracker.get(sourceModId);
+    const phaseState = scope.phases.get(sourceModId);
     if (!phaseState) {
       // Phase state was cleaned up, nothing to advance
       return;
@@ -4232,9 +4589,9 @@ class InstallManager {
       (phaseState.pendingByPhase.get(curr) ?? []).length === 0
     ) {
       // Check if the phase is actually complete according to collection session
-      const collectionStatus = this.checkCollectionPhaseStatus(api, sourceModId, curr);
+      const collectionStatus = this.checkCollectionPhaseStatus(api, sourceModId, curr, scope);
       if (!collectionStatus.phaseComplete) {
-        this.startPendingForPhase(sourceModId, curr);
+        this.startPendingForPhase(sourceModId, curr, scope);
         break;
       }
 
@@ -4248,26 +4605,25 @@ class InstallManager {
           currPhase: curr,
         });
         // Schedule deployment to mark the phase as deployed when it settles
-        this.scheduleDeployOnPhaseSettled(api, sourceModId, curr);
+        this.scheduleDeployOnPhaseSettled(api, sourceModId, curr, false, scope);
         // Start any pending installations for this phase to avoid deadlocks
-        this.startPendingForPhase(sourceModId, curr);
+        this.startPendingForPhase(sourceModId, curr, scope);
         break;
       }
       // Start any pending installs for this phase (if not already started)
-      this.startPendingForPhase(sourceModId, curr);
+      this.startPendingForPhase(sourceModId, curr, scope);
       // Move to next finished phase if any
       const nextIdx = currIdx + 1;
       if (nextIdx < finished.length) {
         curr = finished[nextIdx];
         phaseState.allowedPhase = curr;
-        this.startPendingForPhase(sourceModId, curr);
+        this.startPendingForPhase(sourceModId, curr, scope);
 
         // When advancing to a new phase, scan for any finished downloads that should be queued
         const apiState = api.getState();
-        const profileId = this.dependencyProfileId(api, sourceModId);
+        const profileId = this.dependencyProfileId(api, sourceModId, scope);
         const gameId =
-          this.mDependencyAttempts.get(sourceModId)?.gameId ??
-          profileById(apiState, profileId)?.gameId;
+          scope.attempts.get(sourceModId)?.gameId ?? profileById(apiState, profileId)?.gameId;
         if (!gameId) {
           continue;
         }
@@ -4285,11 +4641,11 @@ class InstallManager {
               const downloadId = getReadyDownloadId(
                 apiState,
                 { ...rule.reference, gameId: rule.reference.gameId || gameId },
-                (id) => this.hasActiveOrPendingInstallation(sourceModId, id),
+                (id) => this.hasActiveOrPendingInstallation(sourceModId, id, scope),
               );
 
               if (downloadId) {
-                this.handleDownloadFinished(api, downloadId, sourceModId);
+                this.handleDownloadFinished(api, downloadId, sourceModId, undefined, scope.gameId);
               }
             }
           });
@@ -4536,6 +4892,11 @@ class InstallManager {
         checkInstall();
         fileList = await buildFileList(tempPath);
         checkInstall();
+        if (details?.collection) {
+          fileList = fileList.filter(
+            (file) => path.basename(file) !== VORTEX_OVERRIDE_INSTRUCTIONS_FILENAME,
+          );
+        }
         const hasFomodSegment = (file: string) => {
           const segments = file.toLowerCase().split(path.sep);
           return segments.includes("fomod");
@@ -4628,11 +4989,12 @@ class InstallManager {
         }
 
         const { installer, requiredFiles } = supportedInstaller;
-        const overrideInstructionsFilePresentInArchive = fileList.some(
+        const overrideFile = fileList.find(
           (file) => path.basename(file) === VORTEX_OVERRIDE_INSTRUCTIONS_FILENAME,
         );
         const innerDetails: IInstallationDetails = {
-          hasInstructionsOverrideFile: overrideInstructionsFilePresentInArchive,
+          collection: details?.collection,
+          hasInstructionsOverrideFile: !details?.collection && overrideFile !== undefined,
           modReference: details?.modReference,
           hasCSScripts: supportedInstaller?.hasCSScripts,
           hasXmlConfigXML: supportedInstaller?.hasXmlConfigXML,
@@ -4660,15 +5022,14 @@ class InstallManager {
           return installerResult;
         }
 
-        const overrideCopyInstructionExists = installerResult.instructions.some(
-          (instr) =>
-            instr.type === "copy" && instr.source === VORTEX_OVERRIDE_INSTRUCTIONS_FILENAME,
-        );
-
-        if (overrideInstructionsFilePresentInArchive && !overrideCopyInstructionExists) {
+        if (details?.collection) {
+          installerResult.instructions = installerResult.instructions.filter(
+            (instr) => !isOverrideFile(instr),
+          );
+        } else if (overrideFile && !installerResult.instructions.some(isOverrideFile)) {
           installerResult.instructions.push({
             type: "copy",
-            source: VORTEX_OVERRIDE_INSTRUCTIONS_FILENAME,
+            source: overrideFile,
             destination: VORTEX_OVERRIDE_INSTRUCTIONS_FILENAME,
           });
         }
@@ -4914,40 +5275,15 @@ class InstallManager {
       return;
     }
     const missing = unsupported.map((instruction) => instruction.source);
-    const makeReport = () =>
-      api
-        .genMd5Hash(archivePath)
-        .catch((err) => ({}))
-        .then((hashResult: IHashResult) =>
-          createErrorReport(
-            "Installer failed",
-            {
-              message: "The installer uses unimplemented functions",
-              details:
-                `Missing instructions: ${missing.join(", ")}\n` +
-                `Installer name: ${path.basename(archivePath)}\n` +
-                `MD5 checksum: ${hashResult.md5sum}\n`,
-            },
-            {},
-            api.store.getState(),
-            "installer",
-          ),
-        );
     const showUnsupportedDialog = () =>
-      api.store.dispatch(
-        showDialog(
-          "info",
-          "Installer unsupported",
-          {
-            message:
-              "This installer is (partially) unsupported as it's " +
-              "using functionality that hasn't been implemented yet. " +
-              "Please help us fix this by submitting an error report with a link to this mod.",
-          },
-          isOutdated() || didIgnoreError()
-            ? [{ label: "Close" }]
-            : [{ label: "Report", action: makeReport }, { label: "Close" }],
-        ),
+      api.showDialog(
+        "info",
+        "Installer unsupported",
+        {
+          text: "This installer uses unsupported instructions. Some files may be missing. Check the mod author's manual installation instructions.",
+          message: [path.basename(archivePath), ...missing].join("\n"),
+        },
+        [{ label: "Close" }],
       );
 
     api.sendNotification({
@@ -5084,7 +5420,7 @@ class InstallManager {
         );
         checkInstall();
         if (mod.submoduleType !== undefined) {
-          api.store.dispatch(setModType(gameId, modId, mod.submoduleType));
+          installContext.setModType(modId, mod.submoduleType);
         }
       } finally {
         subContext.finishInstallCB("ignore");
@@ -5095,40 +5431,37 @@ class InstallManager {
   }
 
   private processAttribute(
-    api: IExtensionApi,
+    dispatch: InstallContext["dispatch"],
     attribute: IInstruction[],
     gameId: string,
     modId: string,
   ): Promise<void> {
     attribute.forEach((attr) => {
-      api.store.dispatch(setModAttribute(gameId, modId, attr.key, attr.value));
+      dispatch(setModAttribute(gameId, modId, attr.key, attr.value));
     });
     return Promise.resolve();
   }
 
   private processEnableAllPlugins(
-    api: IExtensionApi,
+    dispatch: InstallContext["dispatch"],
     enableAll: IInstruction[],
     gameId: string,
     modId: string,
   ): Promise<void> {
     if (enableAll.length > 0) {
-      api.store.dispatch(setModAttribute(gameId, modId, "enableallplugins", true));
+      dispatch(setModAttribute(gameId, modId, "enableallplugins", true));
     }
     return Promise.resolve();
   }
 
   private processSetModType(
-    api: IExtensionApi,
     installContext: InstallContext,
     types: IInstruction[],
-    gameId: string,
     modId: string,
   ): Promise<void> {
     if (types.length > 0) {
       const type = types[types.length - 1].value;
       installContext.setModType(modId, type);
-      api.store.dispatch(setModType(gameId, modId, type));
       if (types.length > 1) {
         log("error", "got more than one mod type, only the last was used", {
           types,
@@ -5139,20 +5472,16 @@ class InstallManager {
   }
 
   private processRule(
-    api: IExtensionApi,
+    dispatch: InstallContext["dispatch"],
     rules: IInstruction[],
     gameId: string,
     modId: string,
   ): void {
-    const batched = rules.reduce((acc, rule) => {
-      acc.push(addModRule(gameId, modId, rule.rule));
-      return acc;
-    }, []);
-    batchDispatch(api.store, batched);
+    rules.forEach((rule) => dispatch(addModRule(gameId, modId, rule.rule)));
   }
 
   private processIniEdits(
-    api: IExtensionApi,
+    dispatch: InstallContext["dispatch"],
     iniEdits: IInstruction[],
     destinationPath: string,
     gameId: string,
@@ -5204,7 +5533,7 @@ class InstallManager {
             if (existingTweak?.isSymbolicLink()) {
               throw new ProcessCanceled(`INI tweak target is a symbolic link: "${tweakId}"`);
             }
-            api.store.dispatch(setINITweakEnabled(gameId, modId, tweakId, true));
+            dispatch(setINITweakEnabled(gameId, modId, tweakId, true));
 
             return fs.writeFileAsync(tweakPath, content);
           },
@@ -5253,15 +5582,12 @@ class InstallManager {
       return Promise.reject(new ProcessCanceled("Empty archive or no options selected"));
     }
 
-    const isActivityRunning = (activity: string) =>
-      getSafe(api.getState(), ["session", "base", "activity", "mods"], []).includes(activity); // purge/deploy
-    if (isActivityRunning("installing_dependencies")) {
-      // we don't want to override any instructions when installing as part of a collection!
-      //  this will just add extra complexity to an already complex process.
-      result.overrideInstructions = [];
-    }
+    const dispatch = installContext?.dispatch ?? api.store.dispatch;
+    const overrides = details?.collection
+      ? []
+      : result.overrideInstructions?.filter((instr) => !isOverrideFile(instr));
     const overrideMap = new Map<string, IInstruction>();
-    result.overrideInstructions?.forEach((instr) => {
+    overrides?.forEach((instr) => {
       let key = instr.source ?? instr.type;
       if (key == null) {
         return;
@@ -5275,7 +5601,7 @@ class InstallManager {
     });
 
     const finalInstructions = result.instructions
-      .filter((instr) => (instr.source ?? instr.type) != null)
+      .filter((instr) => !isOverrideFile(instr) && (instr.source ?? instr.type) != null)
       .map((instr) => {
         const key = (instr.source ?? instr.type).toUpperCase();
         const overrideEntry = overrideMap.get(key);
@@ -5290,11 +5616,11 @@ class InstallManager {
       });
 
     // Add instructions from result.overrideInstructions that are not already present in finalInstructions
-    if (Array.isArray(result.overrideInstructions)) {
+    if (Array.isArray(overrides)) {
       const existingKeys = new Set(
         finalInstructions.map((instr) => (instr.source ?? instr.type).toUpperCase()),
       );
-      for (const instr of result.overrideInstructions) {
+      for (const instr of overrides) {
         let key = instr.source ?? instr.type;
         if (key == null) {
           continue;
@@ -5404,8 +5730,17 @@ class InstallManager {
           checkInstall,
         );
       })
-      .then(() => {
+      .then((copied) => {
         checkInstall();
+        if (
+          copied === 0 &&
+          instructionGroups.copy.length > 0 &&
+          !instructionGroups.generatefile.length &&
+          !instructionGroups.iniedit.length &&
+          !instructionGroups.submodule.length
+        ) {
+          throw new ProcessCanceled("None of the requested files were found in the archive");
+        }
         return this.processGenerateFiles(
           instructionGroups.generatefile,
           destinationPath,
@@ -5415,7 +5750,7 @@ class InstallManager {
       .then(() => {
         checkInstall();
         return this.processIniEdits(
-          api,
+          dispatch,
           instructionGroups.iniedit,
           destinationPath,
           gameId,
@@ -5441,25 +5776,24 @@ class InstallManager {
       })
       .then(() => {
         checkInstall();
-        return this.processAttribute(api, instructionGroups.attribute, gameId, modId);
+        return this.processAttribute(dispatch, instructionGroups.attribute, gameId, modId);
       })
       .then(() => {
         checkInstall();
-        return this.processEnableAllPlugins(api, instructionGroups.enableallplugins, gameId, modId);
-      })
-      .then(() => {
-        checkInstall();
-        return this.processSetModType(
-          api,
-          installContext,
-          instructionGroups.setmodtype,
+        return this.processEnableAllPlugins(
+          dispatch,
+          instructionGroups.enableallplugins,
           gameId,
           modId,
         );
       })
       .then(() => {
         checkInstall();
-        this.processRule(api, instructionGroups.rule, gameId, modId);
+        return this.processSetModType(installContext, instructionGroups.setmodtype, modId);
+      })
+      .then(() => {
+        checkInstall();
+        this.processRule(dispatch, instructionGroups.rule, gameId, modId);
         return Promise.resolve();
       });
   }
@@ -5469,16 +5803,20 @@ class InstallManager {
       return [];
     }
     const state = api.getState();
-    const mods = Object.values(state.persistent.mods[gameMode] || []);
-    return mods.filter((mod) => mod.archiveId === archiveId).map((mod) => mod.id);
+    return Object.entries(state.persistent.mods[gameMode] ?? {})
+      .filter(([, mod]) => mod?.archiveId === archiveId)
+      .map(([id]) => id);
   }
 
   private checkModNameExists(installName: string, api: IExtensionApi, gameMode: string): string[] {
-    const state = api.getState();
-    const mods = Object.values(state.persistent.mods[gameMode] || []);
-    // Yes I know that only 1 mod id can ever match the install name, but it's more consistent
-    //  with the variant check as we don't have to check for undefined too.
-    return mods.filter((mod) => mod.id === installName).map((mod) => mod.id);
+    const target = stagingKey(gameMode, installName);
+    return Object.entries(api.getState().persistent.mods[gameMode] ?? {})
+      .filter(
+        ([id, mod]) =>
+          stagingKey(gameMode, id) === target ||
+          stagingKey(gameMode, mod?.installationPath || id) === target,
+      )
+      .map(([id]) => id);
   }
 
   private findPreviousVersionMod(
@@ -5490,7 +5828,9 @@ class InstallManager {
   ): IMod | undefined {
     const mods = (store.getState().persistent.mods[gameMode] || {}) as Record<string, IMod>;
 
-    const candidates: IMod[] = Object.values(mods).filter((m: IMod) => m.type !== "collection");
+    const candidates: IMod[] = Object.entries(mods)
+      .filter(([, mod]) => mod && mod.type !== "collection")
+      .map(([id, mod]) => ({ ...mod, id }));
 
     // Primary: the update check already told us which fileId is newest
     const byNewestId: IMod | undefined = candidates.find((m: IMod) => {
@@ -5654,9 +5994,9 @@ class InstallManager {
     checkInstall();
     return new Promise<IReplaceChoice>((resolve, reject) => {
       const state: IState = api.store.getState();
-      const mods: IMod[] = Object.values(state.persistent.mods[gameId]).filter(
-        (mod) => modIds.includes(mod.id) && mod.state === "installed",
-      );
+      const mods: IMod[] = Object.entries(state.persistent.mods[gameId])
+        .filter(([id, mod]) => modIds.includes(id) && mod?.state === "installed")
+        .map(([id, mod]) => ({ ...mod, id }));
       const batchContext = getBatchContext(["install-dependencies", "install-recommendations"], "");
       const profileId =
         installOptions.profileId ??
@@ -5665,21 +6005,7 @@ class InstallManager {
       const ownerProfile = profileById(state, profileId);
       const currentProfile = ownerProfile?.gameId === gameId ? ownerProfile : undefined;
       if (mods.length === 0) {
-        // Technically for this to happen the timing must be *perfect*,
-        //  the replace query dialog will only show if we manage to confirm that
-        //  the modId is indeed stored persistently - but if somehow the user
-        //  was able to finish removing the mod right as the replace dialog
-        //  appears the mod could be potentially missing from the state.
-        // In this case we resolve using the existing modId.
-        // https://github.com/Nexus-Mods/Vortex/issues/7972
-        return resolve({
-          id: modIds[0],
-          variant: "",
-          enable: getSafe(currentProfile, ["modState", modIds[0], "enabled"], false),
-          attributes: {},
-          rules: [],
-          replaceChoice: "replace",
-        });
+        return reject(new ProcessCanceled("The mod is still being installed or has been removed"));
       }
 
       const context = getBatchContext("install-mod", mods[0].archiveId);
@@ -5977,45 +6303,31 @@ class InstallManager {
               checkInstall();
               const mod = mods.find((m) => m.id === modId);
               const variant = mod !== undefined ? getSafe(mod.attributes, ["variant"], "") : "";
-              api.events.emit(
-                "remove-mod",
-                gameId,
-                modId,
-                (err) => {
-                  if (err != null) {
-                    const error = unknownToError(err);
-                    reject(error);
-                  } else {
-                    const omittedAttributes = ["version", "fileName", "fileVersion"];
-                    if (!result.preserveChoices) {
-                      omittedAttributes.push("installerChoices");
-                    }
-                    resolve({
-                      id: modId,
-                      variant,
-                      enable: wasEnabled(modId),
-                      attributes: _.omit(mod.attributes, omittedAttributes),
-                      rules: mod.rules,
-                      replaceChoice: "replace",
-                    });
-                  }
-                },
-                { willBeReplaced: true, reason: "profile_replace" },
-              );
+              if (
+                !mod ||
+                !_.isEqual(
+                  api.getState().persistent.mods[gameId]?.[modId],
+                  state.persistent.mods[gameId][modId],
+                )
+              ) {
+                return reject(new ProcessCanceled("The selected mod changed"));
+              }
+              const omittedAttributes = ["version", "fileName", "fileVersion"];
+              if (!result.preserveChoices) omittedAttributes.push("installerChoices");
+              resolve({
+                id: modId,
+                variant,
+                enable: wasEnabled(modId),
+                attributes: _.omit(mod.attributes, omittedAttributes),
+                rules: mod.rules,
+                replaceChoice: "replace",
+              });
             };
 
             if (result.action === "variant") {
               if (result.remember === true) {
                 context?.set?.("replace-or-variant", "variant");
                 context?.set?.("preserve-choices", result.preserveChoices ?? true);
-              }
-              if (currentProfile !== undefined) {
-                const actions = modIds.map((id) => setModEnabled(currentProfile.id, id, false));
-                batchDispatch(api.store.dispatch, actions);
-                // this disable bypasses the mods-enabled event; emit the state change directly.
-                unique(modIds).forEach((id) =>
-                  emitModStateChanged(api, gameId, id, "disabled", "variant_replace"),
-                );
               }
               // We want the shortest possible modId paired against this archive
               //  before adding the variant name to it.
@@ -6027,8 +6339,7 @@ class InstallManager {
                 (prev, iter) => (iter.length < prev.length ? iter : prev),
                 relevantIds[0],
               );
-              // We just disabled all variants - if any of the variants was enabled previously
-              //  it's safe to assume that the user wants this new variant enabled.
+              // Carry enablement to the new variant after installation succeeds.
               const enable = modIds.reduce((prev, iter) => (wasEnabled(iter) ? true : prev), false);
               resolve({
                 id: modId + "+" + result.variant,
@@ -6082,33 +6393,39 @@ class InstallManager {
     });
   }
 
-  private getInstaller(
+  private async getInstaller(
     fileList: string[],
     gameId: string,
     archivePath: string,
-    offsetIn?: number,
+    offsetIn = 0,
     details?: ITestSupportedDetails,
     checkInstall: () => void = () => {},
   ): Promise<ISupportedInstaller> {
-    checkInstall();
-    const offset = offsetIn || 0;
-    if (offset >= this.mInstallers.length) {
-      return Promise.resolve(undefined);
-    }
-    return Promise.resolve(
-      this.mInstallers[offset].testSupported(fileList, gameId, archivePath, details),
-    ).then((testResult: ISupportedResult) => {
+    let unavailable: SetupError | undefined;
+    for (let offset = offsetIn; offset < this.mInstallers.length; offset++) {
+      checkInstall();
+      const installer = this.mInstallers[offset];
+      // A specialist may still own this archive. Never copy all its options as a fallback.
+      if (unavailable && installer.id === "fallback") throw unavailable;
+      if (unavailable && installer.id === "fomod") continue;
+      let testResult: ISupportedResult;
+      try {
+        testResult = await installer.testSupported(fileList, gameId, archivePath, details);
+      } catch (err) {
+        if (!(err instanceof SetupError) || err.component !== "fomod-native") throw err;
+        unavailable = err;
+        continue;
+      }
       checkInstall();
       if (testResult === undefined) {
-        log("error", "Buggy installer", this.mInstallers[offset].id);
+        log("error", "Buggy installer", installer.id);
+      } else if (testResult.supported === true) {
+        return { installer, requiredFiles: testResult.requiredFiles };
       }
-      return testResult?.supported === true
-        ? Promise.resolve({
-            installer: this.mInstallers[offset],
-            requiredFiles: testResult.requiredFiles,
-          })
-        : this.getInstaller(fileList, gameId, archivePath, offset + 1, details, checkInstall);
-    });
+    }
+    checkInstall();
+    if (unavailable) throw unavailable;
+    return undefined;
   }
 
   /**
@@ -6679,12 +6996,13 @@ class InstallManager {
     silent: boolean,
     attempt?: IDependencyInstallAttempt,
   ): Promise<IDependency[]> {
-    const phaseOwner = this.mPhaseTracker.get(sourceModId);
+    const scope = this.dependencies(gameId);
+    const phaseOwner = scope.phases.get(sourceModId);
     const isCurrentAttempt = () =>
       !abort.signal.aborted &&
       (attempt === undefined || this.isCurrentDependencyAttempt(attempt)) &&
-      this.mPhaseTracker.get(sourceModId) === phaseOwner;
-    const profileId = attempt?.profileId ?? this.dependencyProfileId(api, sourceModId);
+      scope.phases.get(sourceModId) === phaseOwner;
+    const profileId = attempt?.profileId ?? this.dependencyProfileId(api, sourceModId, scope);
     let res: IDependency[];
     try {
       res = await mapWithConcurrency(
@@ -6776,6 +7094,7 @@ class InstallManager {
                 { type: "status", status: "failed" },
                 dep.sessionRuleId,
                 sourceModId,
+                scope,
               );
             // don't cancel the whole process if one dependency fails to install
             if (innerErr instanceof ProcessCanceled) {
@@ -6796,6 +7115,7 @@ class InstallManager {
                 "and update or remove the dependency for the old one.";
               this.showDependencyError(
                 api,
+                gameId,
                 sourceModId,
                 "Failed to install dependency",
                 message,
@@ -6815,6 +7135,7 @@ class InstallManager {
                 "This may be a setup error in the dependency or the file has been moved.";
               this.showDependencyError(
                 api,
+                gameId,
                 sourceModId,
                 "Failed to install dependency",
                 message,
@@ -6831,6 +7152,7 @@ class InstallManager {
               const refName = renderModReference(dep.reference, undefined);
               this.showDependencyError(
                 api,
+                gameId,
                 sourceModId,
                 "Failed to install dependency",
                 innerErr,
@@ -6861,6 +7183,7 @@ class InstallManager {
             if (errCode === "Z_BUF_ERROR") {
               this.showDependencyError(
                 api,
+                gameId,
                 sourceModId,
                 "Download failed",
                 "The download ended prematurely or was corrupted. You'll have to restart it.",
@@ -6876,6 +7199,7 @@ class InstallManager {
               const message = `${err.message}\n\nThis error is usually caused by an invalid request, maybe you followed a link that has expired or you lack permission to access it.`;
               this.showDependencyError(
                 api,
+                gameId,
                 sourceModId,
                 "Failed to install dependency",
                 message,
@@ -6893,6 +7217,7 @@ class InstallManager {
                 msg;
               this.showDependencyError(
                 api,
+                gameId,
                 sourceModId,
                 "Failed to install dependency",
                 message,
@@ -6906,6 +7231,7 @@ class InstallManager {
               (err as { attachLogOnReport?: boolean }).attachLogOnReport = true;
               this.showDependencyError(
                 api,
+                gameId,
                 sourceModId,
                 "Failed to install dependency",
                 err,
@@ -6919,6 +7245,7 @@ class InstallManager {
               const pretty = prettifyNodeErrorMessage(err);
               this.showDependencyError(
                 api,
+                gameId,
                 sourceModId,
                 "Failed to install dependency",
                 err,
@@ -6944,8 +7271,8 @@ class InstallManager {
         // Clean up phase state and dependency tracking when process is canceled
         if (attempt !== undefined) attempt.cancel();
         else {
-          delete this.mDependencyInstalls[sourceModId];
-          this.cleanupPendingInstalls(sourceModId, true);
+          delete scope.cancel[sourceModId];
+          this.cleanupPendingInstalls(sourceModId, true, scope);
         }
 
         api.showErrorNotification("Failed to install dependencies", outerErr.message, {
@@ -6961,8 +7288,8 @@ class InstallManager {
         // Clean up phase state and dependency tracking when canceled
         if (attempt !== undefined) attempt.cancel();
         else {
-          delete this.mDependencyInstalls[sourceModId];
-          this.cleanupPendingInstalls(sourceModId, true);
+          delete scope.cancel[sourceModId];
+          this.cleanupPendingInstalls(sourceModId, true, scope);
         }
 
         api.sendNotification({
@@ -6977,11 +7304,9 @@ class InstallManager {
     } finally {
       // Process any pending installations that were queued during dependency installation
       const phaseState =
-        isCurrentAttempt() && this.mPhaseTracker.get(sourceModId) === phaseOwner
-          ? phaseOwner
-          : undefined;
+        isCurrentAttempt() && scope.phases.get(sourceModId) === phaseOwner ? phaseOwner : undefined;
       if (phaseState && phaseState.allowedPhase !== undefined) {
-        this.startPendingForPhase(sourceModId, phaseState.allowedPhase);
+        this.startPendingForPhase(sourceModId, phaseState.allowedPhase, scope);
 
         // Scan for any finished downloads that haven't been queued yet
         // This handles downloads that were imported/finished before the collection started installing
@@ -6992,19 +7317,19 @@ class InstallManager {
           const downloadId = getReadyDownloadId(
             state,
             { ...dep.reference, gameId: dep.reference.gameId || gameId },
-            (id) => this.hasActiveOrPendingInstallation(sourceModId, id),
+            (id) => this.hasActiveOrPendingInstallation(sourceModId, id, scope),
           );
 
           if (downloadId) {
             const depPhase = dep.phase ?? 0;
             // Only process downloads for the current allowed phase or earlier
             if (depPhase <= phaseState.allowedPhase) {
-              this.handleDownloadFinished(api, downloadId, sourceModId);
+              this.handleDownloadFinished(api, downloadId, sourceModId, undefined, scope.gameId);
               foundCount++;
             }
           }
         });
-        this.maybeAdvancePhase(sourceModId, api);
+        this.maybeAdvancePhase(sourceModId, api, scope);
       }
 
       log("info", "done installing dependencies");
@@ -7022,10 +7347,12 @@ class InstallManager {
     silent: boolean,
     suppliedAttempt?: IDependencyInstallAttempt,
   ): Promise<IDependency[]> {
+    const scope = this.dependencies(gameId);
     const attempt = suppliedAttempt ?? this.beginDependencyAttempt(api, gameId, sourceModId);
     if (!this.isCurrentDependencyAttempt(attempt)) return [];
     const abort = attempt.abort;
     attempt.ready = true;
+    attempt.processingDownloads = true;
     const state: IState = api.getState();
     let downloads: { [id: string]: IDownload } = state.persistent.downloads.files;
 
@@ -7103,6 +7430,7 @@ class InstallManager {
         { type: "status", status: "downloading" },
         dep.sessionRuleId,
         sourceModId,
+        scope,
       );
       if (dep.reference.tag !== undefined) {
         queuedDownloads.push(dep.reference);
@@ -7289,6 +7617,7 @@ class InstallManager {
           });
 
     const installDownload = (dep: IDependency, downloadId: string): Promise<string> => {
+      const archive = this.captureDependencyArchive(api, downloadId);
       return new Promise<string>((resolve, reject) => {
         return this.mDependencyPipelineLimit.do(async () => {
           return abort.signal.aborted
@@ -7316,6 +7645,7 @@ class InstallManager {
                     sourceModId,
                     () => !abort.signal.aborted,
                     this.mBundledArchives.get(dep),
+                    archive,
                   ),
               )
                 .then((res) => resolve(res))
@@ -7372,7 +7702,7 @@ class InstallManager {
           if (!isCurrentAttempt()) return Promise.reject(new UserCanceled());
           if (err instanceof UserCanceled) {
             if ((err as UserCanceled & { skipped?: boolean }).skipped) {
-              this.handleDownloadSkipped(api, sourceModId, dep);
+              this.handleDownloadSkipped(api, sourceModId, dep, scope);
             }
             return Promise.reject(err);
           }
@@ -7432,7 +7762,7 @@ class InstallManager {
               api.store,
               appendReferenceTagActions(downloadId, downloads[downloadId], dep.reference.tag),
             );
-            this.mPhaseTracker
+            scope.phases
               .get(sourceModId)
               ?.downloadLookupCache?.byTag?.set(dep.reference.tag, downloadId);
           } else {
@@ -7494,13 +7824,8 @@ class InstallManager {
 
                   let removeProm = Promise.resolve();
                   if (download !== undefined) {
-                    // Convert download game ID from Nexus domain ID to internal ID for path resolution
-                    const games = knownGames(newState);
-                    const convertedGameId = convertGameIdReverse(games, download.game[0]);
-                    const pathGameId = convertedGameId || download.game[0];
-
-                    const fullPath: string = path.join(
-                      downloadPathForGame(newState, pathGameId),
+                    const fullPath = path.join(
+                      downloadPathForGame(newState, archiveStorageGame(newState, download)),
                       download.localPath,
                     );
                     removeProm = Promise.resolve(fs.removeAsync(fullPath));
@@ -7520,8 +7845,8 @@ class InstallManager {
 
     // Initialize phase state immediately after determining what phases we have
     if (dependencies.length > 0) {
-      this.mPhaseTracker.ensure(sourceModId);
-      const phaseState = this.mPhaseTracker.get(sourceModId);
+      scope.phases.ensure(sourceModId);
+      const phaseState = scope.phases.get(sourceModId);
 
       const phaseNumbers = Object.keys(phases)
         .map((p) => parseInt(p, 10))
@@ -7533,7 +7858,8 @@ class InstallManager {
       // collection carries the same id in history, where every phase reads complete.
       const collectionSession = getCollectionActiveSession(api.getState());
       const activeCollectionSession =
-        collectionSession?.sessionId === generateCollectionSessionId(sourceModId, phaseProfileId)
+        collectionSession?.gameId === gameId &&
+        collectionSession.sessionId === generateCollectionSessionId(sourceModId, phaseProfileId)
           ? collectionSession
           : undefined;
 
@@ -7563,7 +7889,7 @@ class InstallManager {
         // in the current dependencies if that is higher.
         const rules = api.getState().persistent.mods[gameId]?.[sourceModId]?.rules ?? [];
         const nextPhaseAfterCompleted =
-          this.mPhaseTracker.phaseSet(sourceModId, rules).find((p) => p > highestCompletedPhase) ??
+          scope.phases.phaseSet(sourceModId, rules).find((p) => p > highestCompletedPhase) ??
           highestCompletedPhase;
         const effectiveStartPhase = Math.max(lowestPhase, nextPhaseAfterCompleted);
 
@@ -7574,31 +7900,26 @@ class InstallManager {
           phaseState.allowedPhase = effectiveStartPhase;
           // Mark the collection's real earlier phases finished (the tracker iterates the actual
           // phase set, never integer 0..effectiveStartPhase, so the sentinel never enumerates).
-          this.mPhaseTracker.markPhasesBeforeFinished(sourceModId, effectiveStartPhase, rules);
+          scope.phases.markPhasesBeforeFinished(sourceModId, effectiveStartPhase, rules);
         }
       } else if (phaseState.allowedPhase === undefined) {
         // No active session, use the lowest phase from dependencies
         phaseState.allowedPhase = lowestPhase;
         const rules = api.getState().persistent.mods[gameId]?.[sourceModId]?.rules ?? [];
-        this.mPhaseTracker.markPhasesBeforeFinished(sourceModId, lowestPhase, rules);
+        scope.phases.markPhasesBeforeFinished(sourceModId, lowestPhase, rules);
         log("info", "Set initial allowed phase", {
           sourceModId,
           allowedPhase: lowestPhase,
         });
       }
-
-      // Mark all phases as having downloads (they will be processed)
-      phaseNumbers.forEach((phase) => {
-        phaseState.downloadsFinished.add(phase);
-      });
     }
 
     const phaseList = Object.values(phases);
-    const attemptPhase = this.mPhaseTracker.get(sourceModId);
+    const attemptPhase = scope.phases.get(sourceModId);
     const isCurrentAttempt = () =>
       this.isCurrentDependencyAttempt(attempt) &&
-      this.mDependencyInstalls[sourceModId] === attempt.cancel &&
-      this.mPhaseTracker.get(sourceModId) === attemptPhase;
+      scope.cancel[sourceModId] === attempt.cancel &&
+      scope.phases.get(sourceModId) === attemptPhase;
     let res: IDependency[] = [];
     try {
       for (const depList of phaseList) {
@@ -7620,14 +7941,15 @@ class InstallManager {
         // Mark this phase's downloads as finished to allow its installers to run,
         // but do not wait for installations to complete before proceeding to next phase.
         const phaseNum = depList[0]?.phase ?? 0;
-        this.markPhaseDownloadsFinished(sourceModId, phaseNum, api);
+        this.markPhaseDownloadsFinished(sourceModId, phaseNum, api, scope);
         res = res.concat(updated);
       }
 
-      await this.pollAllPhasesComplete(api, sourceModId, () => !abort.signal.aborted);
+      attempt.processingDownloads = false;
+      await this.pollAllPhasesComplete(api, sourceModId, () => !abort.signal.aborted, scope);
     } finally {
-      if (isCurrentAttempt() && this.mPhaseTracker.get(sourceModId) === attemptPhase) {
-        this.mPhaseTracker.delete(sourceModId);
+      if (isCurrentAttempt() && scope.phases.get(sourceModId) === attemptPhase) {
+        scope.phases.delete(sourceModId);
       }
       if (suppliedAttempt === undefined) this.finishDependencyAttempt(attempt);
     }
@@ -7888,13 +8210,15 @@ class InstallManager {
       if (
         activeCollectionSession == null ||
         (attempt !== undefined &&
-          activeCollectionSession.sessionId !==
-            generateCollectionSessionId(attempt.sourceModId, attempt.profileId))
+          (activeCollectionSession.gameId !== attempt.gameId ||
+            activeCollectionSession.sessionId !==
+              generateCollectionSessionId(attempt.sourceModId, attempt.profileId)))
       ) {
         return;
       }
-      this.mPhaseTracker.ensure(activeCollectionSession.collectionId);
-      const phaseState = this.mPhaseTracker.get(activeCollectionSession.collectionId);
+      const scope = this.dependencies(activeCollectionSession.gameId);
+      scope.phases.ensure(activeCollectionSession.collectionId);
+      const phaseState = scope.phases.get(activeCollectionSession.collectionId);
       if (phaseState === undefined) {
         return;
       }
@@ -8365,6 +8689,33 @@ class InstallManager {
     }
   }
 
+  private captureDependencyArchive(api: IExtensionApi, id: string) {
+    const state = api.getState();
+    const row = state.persistent.downloads.files[id];
+    if (!row?.localPath) return undefined;
+    const matches = captureDownloadIdentity(row);
+    const file = downloadArchivePath(state, row);
+    const original = path.resolve(
+      downloadPathForGame(state, getDownloadGames(row)[0]),
+      row.localPath,
+    );
+    const primary = captureInstallArchive(api, file, id);
+    const alternate = original !== file && captureInstallArchive(api, original, id);
+    const current = () => {
+      const live = api.getState();
+      const download = live.persistent.downloads.files[id];
+      return (
+        matches(download) &&
+        downloadArchivePath(live, download) === file &&
+        path.resolve(
+          downloadPathForGame(live, getDownloadGames(download)[0]),
+          download.localPath,
+        ) === original
+      );
+    };
+    return { file, original, ...primary, alternate, current };
+  }
+
   private async installModAsync(
     requirement: IModReference,
     api: IExtensionApi,
@@ -8376,6 +8727,7 @@ class InstallManager {
     sourceModId?: string,
     isCurrentAttempt: () => boolean = () => true,
     bundledArchive?: IBundledArchive,
+    archive = this.captureDependencyArchive(api, downloadId),
   ): Promise<string> {
     if (!isCurrentAttempt()) throw new UserCanceled();
     const state = api.store.getState();
@@ -8383,17 +8735,8 @@ class InstallManager {
     if (download === undefined) {
       return Promise.reject(new NotFound(renderModReference(requirement)));
     }
-    const stillOwnsDownload = () => {
-      const row = api.getState().persistent.downloads.files[downloadId];
-      return (
-        row?.state === "finished" &&
-        row.localPath === download.localPath &&
-        row.startTime === download.startTime &&
-        _.isEqual(row.game, download.game) &&
-        row.fileMD5 === download.fileMD5 &&
-        row.size === download.size
-      );
-    };
+    if (!archive) throw new ProcessCanceled("The dependency archive is unavailable");
+    const stillOwnsDownload = archive.current;
     const ownsArchive = () =>
       isCurrentAttempt() &&
       stillOwnsDownload() &&
@@ -8405,31 +8748,19 @@ class InstallManager {
     if (!ownsArchive()) throw new ProcessCanceled("The dependency archive changed");
     const downloadGame: string[] = getDownloadGames(download);
 
-    // Handle race condition: downloads may still be in Nexus domain ID folder while
-    // installation expects internal ID folder. Try converted path first, fall back to original.
-    const games = knownGames(state);
-    const convertedGameId = convertGameIdReverse(games, downloadGame[0]);
-    const pathGameId = convertedGameId || downloadGame[0];
-
-    let fullPath: string = path.resolve(downloadPathForGame(state, pathGameId), download.localPath);
-
-    // If converted path doesn't exist and we have a different original ID, try original path
-    if (convertedGameId && convertedGameId !== downloadGame[0]) {
+    let fullPath = archive.file;
+    await archive.baseline;
+    if (!ownsArchive()) throw new ProcessCanceled("The dependency archive changed");
+    let verifyArchive = archive.verify;
+    if (archive.alternate) {
       try {
-        await fs.statAsync(fullPath).catch(async () => {
-          const originalPath = path.resolve(
-            downloadPathForGame(state, downloadGame[0]),
-            download.localPath,
-          );
-          try {
-            await fs.statAsync(originalPath);
-            fullPath = originalPath;
-          } catch {
-            // Keep converted path if neither exists
-          }
-        });
-      } catch {
-        // Continue with converted path if check fails
+        await verifyArchive();
+      } catch (error) {
+        if (getErrorCode(error) !== "ENOENT" && !(error instanceof DataInvalid && download.fileMD5))
+          throw error;
+        fullPath = archive.original;
+        verifyArchive = archive.alternate.verify;
+        await verifyArchive();
       }
     }
 
@@ -8462,6 +8793,7 @@ class InstallManager {
         requirement,
         bundledArchive ? isCurrentAttempt : () => isCurrentAttempt() && stillOwnsDownload(),
         bundledArchive,
+        verifyArchive,
       );
     });
   }
@@ -8481,8 +8813,9 @@ class InstallManager {
     copies: IInstruction[],
     gameId: string,
     checkInstall: () => void = () => {},
-  ): Promise<void> {
+  ): Promise<number> {
     checkInstall();
+    let copied = 0;
     const now = Date.now();
     // Strategy:
     //  - dedupe and pre-create parent directories once
@@ -8598,6 +8931,7 @@ class InstallManager {
               throw err;
             }
           }
+          copied++;
         },
         ioConcurrency,
       );
@@ -8619,9 +8953,7 @@ class InstallManager {
           { allowReport: false },
         );
       }
-      return Promise.resolve();
-    } catch (err) {
-      return Promise.reject(err);
+      return copied;
     } finally {
       log("debug", "extraction completed", {
         duration: Date.now() - now,
@@ -8678,15 +9010,17 @@ class InstallManager {
     outcome: CollectionInstallOutcome,
     ruleId?: string,
     sourceModId?: string,
+    scope = this.dependencies(),
   ): void {
     const state = this.mApi.getState();
-    const attempt = this.mDependencyAttempts.get(sourceModId);
+    const attempt = scope.attempts.get(sourceModId);
     if (
       attempt !== undefined &&
       getCollectionActiveSession(state)?.sessionId !==
         generateCollectionSessionId(sourceModId, attempt.profileId)
     )
       return;
+    if (scope.gameId && getCollectionActiveSession(state)?.gameId !== scope.gameId) return;
     const plan = sessionWriteForDependency(state, reference, outcome, ruleId);
     if (plan === null) {
       this.warnUnmatchedSessionWrite(reference, outcome, ruleId, sourceModId);
@@ -8736,13 +9070,14 @@ class InstallManager {
    */
   private showDependencyError(
     api: IExtensionApi,
+    gameId: string,
     sourceModId: string,
     title: string,
     details: string | Error,
     dependencyRef: string,
     options: { allowReport?: boolean; replace?: any; silent?: boolean } = {},
   ): void {
-    const aggregationId = `install-dependencies-${sourceModId}`;
+    const aggregationId = dependencyOwnerKey(gameId, sourceModId);
 
     // Don't allow reporting for user-initiated cancellations
     const isCanceled =
@@ -8764,7 +9099,7 @@ class InstallManager {
       );
     } else {
       api.showErrorNotification(title, details, {
-        id: `failed-install-dependency-${dependencyRef}`,
+        id: `failed-install-dependency-${aggregationId}-${dependencyRef}`,
         message: dependencyRef,
         allowReport,
         replace: options.replace,

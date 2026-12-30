@@ -19,7 +19,7 @@
  * Test-only: nothing in the production tree imports this module.
  */
 import { EventEmitter } from "events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import * as os from "os";
 import * as path from "path";
 
@@ -98,6 +98,7 @@ import type { IProfile, IProfileMod } from "../extensions/profile_management/typ
 import { profilePath } from "../extensions/profile_management/util/manage";
 import type { IPCDownloadAdapter } from "../IPCDownloadAdapter";
 import trackingReducer from "../reducers/collectionInstallTracking";
+import { downloadsReducer } from "../reducers/downloads";
 import { addToTree, Decision, deriveReducer } from "../reducers/index";
 import ReduxWatcher from "../store/ReduxWatcher";
 import type {
@@ -123,6 +124,7 @@ import {
 } from "../types/IHealthCheck";
 import type { INotification } from "../types/INotification";
 import type { IExtensionState, IState } from "../types/IState";
+import getVortexPath from "../util/getVortexPath";
 import local from "../util/local";
 import type { IStarterInfo } from "../util/StarterInfo";
 import type {
@@ -1491,7 +1493,9 @@ export function makeDownloadAdapterHarness(
     ...opts.download,
   });
 
-  const base = makeApiHarness({ downloads: { [downloadId]: download } });
+  const base = makeApiHarness({ downloads: { [downloadId]: download } }, [
+    { path: ["persistent", "downloads"], reducer: downloadsReducer },
+  ]);
   base.setState((draft) => {
     // the collection harness only seeds session.collections; the adapter also reads knownGames
     // (session.gameMode.known), the automation setting, and the checkpoints slice
@@ -1532,6 +1536,13 @@ export function makeDownloadAdapterHarness(
       return { downloadId: id ?? `new-${collationId}` };
     });
   const downloader = {
+    onInvalidateCheckpoint: vi.fn(),
+    claimBrowserDownload: vi.fn(async (id: string) => path.join(getVortexPath("temp"), id)),
+    releaseBrowserDownload: vi.fn(async (id: string) => {
+      const dir = path.join(getVortexPath("temp"), id);
+      await rm(path.join(dir, "download"), { force: true });
+      await rmdir(dir);
+    }),
     onResolve: vi.fn((handler: (collationId: number) => Promise<WireResolvedResource>) => {
       resolveHandler = handler;
       return () => undefined;

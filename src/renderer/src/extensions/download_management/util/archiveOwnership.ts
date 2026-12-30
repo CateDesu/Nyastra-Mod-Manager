@@ -51,9 +51,53 @@ export function withArchiveMutation<T>(api: IExtensionApi, run: () => PromiseLik
   });
 }
 
-export function downloadArchivePath(state: IState, download: IDownload): string {
+export const IMPORTED_ARCHIVE_GAME = "__nyastraImportedArchiveGame";
+
+// A local archive can gain a hash and Nexus metadata while waiting to install.
+export function captureDownloadIdentity(download: IDownload) {
+  const identity = (row: IDownload) => {
+    const ids = row.modInfo?.nexus?.ids;
+    return [
+      row.localPath,
+      row.startTime,
+      row.fileTime,
+      row.size,
+      row.fileMD5?.toLowerCase(),
+      JSON.stringify(row.game),
+      ids?.gameId,
+      ids?.modId,
+      ids?.fileId,
+      ids?.collectionId,
+      ids?.collectionSlug,
+      ids?.revisionId,
+      row.modInfo?.collectionId,
+      row.modInfo?.collectionSlug,
+    ];
+  };
+  const expected = identity(download);
+  return (row: IDownload | undefined) => {
+    if (row?.state !== "finished") return false;
+    const current = identity(row);
+    if (expected.some((value, index) => value != null && value !== current[index])) return false;
+    current.forEach((value, index) => (expected[index] ??= value));
+    return true;
+  };
+}
+
+export function importedArchiveGame(download: IDownload): string | undefined {
+  const game = download.modInfo?.[IMPORTED_ARCHIVE_GAME];
+  return game && game === getDownloadGames(download)[0] ? game : undefined;
+}
+
+export function archiveStorageGame(state: IState, download: IDownload): string {
+  const imported = importedArchiveGame(download);
+  if (imported) return imported;
   const rawGame = getDownloadGames(download)[0] ?? activeGameId(state);
-  const game = convertGameIdReverse(knownGames(state), rawGame) || rawGame;
+  return convertGameIdReverse(knownGames(state), rawGame) || rawGame;
+}
+
+export function downloadArchivePath(state: IState, download: IDownload): string {
+  const game = archiveStorageGame(state, download);
   return path.resolve(downloadPathForGame(state, game), download.localPath);
 }
 

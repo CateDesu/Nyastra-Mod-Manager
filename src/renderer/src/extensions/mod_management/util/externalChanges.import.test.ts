@@ -177,6 +177,16 @@ for (const schedule of [
         expect(last[""]).toEqual(manifest);
         expect(observer.count()).toBe(1);
         expect(changes).toHaveBeenCalledTimes(0);
+      } else if (schedule === "vanished") {
+        expect(outcome).toMatchObject({ status: "rejected", reason: { code: "ENOENT" } });
+        expect(fs.readFileSync(source, "utf8")).toBe("original staging");
+        expect(fs.existsSync(deployed)).toBe(false);
+        expect(last[""]).toEqual(manifest);
+        expect(
+          await loadActivation(h.api, "skyrimse", "", h.gameDir, h.stagingDir, h.method),
+        ).toEqual(manifest);
+        expect(observer.count()).toBe(1);
+        expect(changes).not.toHaveBeenCalled();
       } else {
         expect(outcome.status).toBe("fulfilled");
         const bytes = fs.existsSync(source) ? fs.readFileSync(source, "utf8") : null;
@@ -189,9 +199,7 @@ for (const schedule of [
             manifest: last[""],
           }),
         );
-        expect
-          .soft(bytes, "a disappeared input must not erase the only staging copy")
-          .toBe(schedule === "normal" ? "updated by game" : "original staging");
+        expect.soft(bytes).toBe("updated by game");
         expect(fs.existsSync(deployed)).toBe(false);
         expect(last[""]).toEqual([]);
         expect(
@@ -494,5 +502,52 @@ test("external import waits for admitted native copies before reporting a failur
     fs.chmodSync(h.inGame("denied.ini"), 0o644);
     observer.stop();
     await h.method.cancel("skyrimse", h.gameDir, h.stagingDir);
+  }
+});
+
+test("Save, redeploy and disable restore the original game basename", async ({
+  makeDeployment,
+}) => {
+  const h = makeDeployment({
+    files: { "textures/Armor.dds": "mod" },
+    profiles: { p: makeProfile({ id: "p" }) },
+    activeProfileId: "p",
+    mods: { skyrimse: { SomeMod: makeMod({ id: "SomeMod", installationPath: "SomeMod" }) } },
+  });
+  const original = h.inGame("Textures/armor.dds");
+  fs.mkdirSync(path.dirname(original), { recursive: true });
+  fs.writeFileSync(original, "original");
+  const last = { "": await h.deploy() };
+  fs.unlinkSync(original);
+  fs.writeFileSync(original, "saved");
+  const observer = dialogObserver(h);
+  try {
+    const save = dealWithExternalChanges(
+      h.api,
+      h.method,
+      "p",
+      h.stagingDir,
+      { "": h.gameDir },
+      last,
+    );
+    const entries = await observer.next();
+    h.api.store.dispatch(
+      confirmExternalChanges(
+        entries.map((entry) => ({ ...entry, action: "import" as const })),
+        false,
+      ),
+    );
+    await save;
+    expect(last[""]).toEqual([]);
+    expect(fs.readFileSync(path.join(h.stagingDir, "SomeMod/textures/Armor.dds"), "utf8")).toBe(
+      "saved",
+    );
+    const redeployed = await h.deploy();
+    await h.method.prepare(h.gameDir, true, redeployed, h.normalize);
+    await h.method.finalize("skyrimse", h.gameDir, h.stagingDir);
+    expect(fs.readdirSync(path.dirname(original))).toEqual(["armor.dds"]);
+    expect(fs.readFileSync(original, "utf8")).toBe("original");
+  } finally {
+    observer.stop();
   }
 });

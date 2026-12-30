@@ -1,4 +1,5 @@
 #!/bin/sh
+unset ELECTRON_RUN_AS_NODE NODE_OPTIONS
 set -eu
 
 if [ -z "${APPDIR:-}" ]; then

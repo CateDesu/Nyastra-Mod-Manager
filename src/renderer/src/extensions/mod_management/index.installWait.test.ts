@@ -10,6 +10,11 @@ import { notificationsReducer } from "../../reducers/notifications";
 import { sessionReducer as baseSessionReducer } from "../../reducers/session";
 import {
   makeApiHarness,
+  makeMod,
+  makeDownload,
+  makeModInstallInfo,
+  makeRule,
+  makeSession,
   makeProfile,
   makeGameStored,
   registerHarnessGame,
@@ -17,9 +22,12 @@ import {
   managerInternals,
 } from "../../test-utils/builders";
 import type { IExtensionContext } from "../../types/IExtensionContext";
+import { generateCollectionSessionId, modRuleId } from "../../util/collectionInstallSession";
 import * as activity from "../../util/errorHandling";
 import { getGame } from "../gamemode_management/util/getGame";
 import hardlinkInit from "../hardlink_activator/index";
+import { install as installFomod } from "../installer_fomod_native/installer";
+import { VortexModInstaller } from "../installer_fomod_native/utils/VortexModInstaller";
 import * as profileActions from "../profile_management/actions/profiles";
 import { profilesReducer } from "../profile_management/reducers/profiles";
 import initMods, { onModsEnabled, registerDeployments } from "./index";
@@ -27,6 +35,7 @@ import InstallManager from "./InstallManager";
 import { deploymentReducer } from "./reducers/deployment";
 import { sessionReducer } from "./reducers/session";
 import { getAllActivators, registerDeploymentMethod } from "./util/deploymentMethods";
+import extendAPI from "./util/extendAPI";
 
 const deferred = () => {
   let resolve!: () => void;
@@ -36,15 +45,24 @@ const deferred = () => {
   return { promise, resolve };
 };
 
-// Enabling caches its API, so both cases share the program's registered runtime.
+// Enabling caches its API, so the cases share the program's registered runtime.
 let registered: { h: ReturnType<typeof makeApiHarness>; manager: InstallManager } | undefined;
 let retainEnabledWork = <T>(value: PromiseLike<T>): Promise<T> => Promise.resolve(value);
 
-test.each(["before", "during"])(
+test.each([
+  "before",
+  "during",
+  "during a previous phase",
+  "tool",
+  "staging",
+  "activator",
+  "six resumed XML installers",
+])(
   "public deploy includes an installation completed %s deployment",
   async (timing) => {
     expect(globalThis.Promise).toBe(Bluebird);
-    const overlap = timing === "during";
+    const overlap = timing !== "before";
+    const invalidated = ["tool", "staging", "activator"].includes(timing);
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "deploy-install-wait-"));
     const game = "skyrimse";
     const profile = makeProfile({ id: "deploy-wait-owner", gameId: game, modState: {} });
@@ -201,11 +219,11 @@ test.each(["before", "during"])(
     }
     const nativeSize = internals.setModSize.bind(manager);
     vi.spyOn(internals, "setModSize").mockImplementation((...args) => track(nativeSize(...args)));
-    const nativeWait: () => Promise<void> = manager.waitForIdle.bind(manager);
+    const nativeWait = manager.waitForIdle.bind(manager);
     let waitCount = 0;
-    vi.spyOn(manager, "waitForIdle").mockImplementation(() => {
+    vi.spyOn(manager, "waitForIdle").mockImplementation((phase) => {
       waitCount++;
-      const original = track(nativeWait());
+      const original = track<void>(nativeWait(phase));
       waiting.resolve();
       return original;
     });
@@ -239,6 +257,13 @@ test.each(["before", "during"])(
       expect(internals.mDependencyPipelineLimit.mNext).toBeUndefined();
     };
     try {
+      if (timing === "six resumed XML installers") {
+        release.resolve();
+        await resumeXmlInstallers(h, manager, root, staging, output, profile);
+        await drain();
+        assertIdle();
+        return;
+      }
       h.api.events.emit("start-install", archive, installed);
       for (const original of runningInstalls.values()) void track(original);
       for (const queue of queues) void track(queue.mEndOfQueue);
@@ -251,11 +276,49 @@ test.each(["before", "during"])(
         deploying = deploy();
         await waiting.promise;
       }
+      const phaseDone = vi.fn();
+      let previous: Promise<void> | undefined;
+      if (timing === "during a previous phase") {
+        h.api.events.emit("deploy-mods", phaseDone, profile.id, undefined, {
+          failOnError: true,
+          manual: true,
+          isPhaseReady: () => true,
+        });
+        const attempt = manager["beginDependencyAttempt"](h.api, game, "source", profile.id);
+        const phase = manager["mPhaseTracker"].ensure("source");
+        phase.allowedPhase = 0;
+        phase.downloadsFinished.add(0);
+        previous = manager
+          .scheduleDeployOnPhaseSettled(h.api, "source", 0)
+          .finally(() => attempt.cancel());
+        await vi.waitFor(() => expect(waitCount).toBe(2));
+        expect(phaseDone).not.toHaveBeenCalled();
+        expect(manager.getActiveInstallationCount()).toBe(1);
+      }
+      if (invalidated) {
+        h.setState((state) => {
+          if (timing === "tool") state.session.base.toolsRunning = { tool: {} as never };
+          if (timing === "staging")
+            state.settings.mods.installPath[game] = path.join(root, "other");
+          if (timing === "activator") state.settings.mods.activator[game] = "missing";
+        });
+      }
       expect(deployed).not.toHaveBeenCalled();
       release.resolve();
       await callbackDone.promise;
       await drain();
       await (deploying ?? deploy());
+      if (previous) {
+        await previous;
+        await vi.waitFor(() => expect(phaseDone).toHaveBeenCalledExactlyOnceWith(null));
+      }
+      if (invalidated) {
+        expect(h.getState().persistent.deployment.needToDeploy[game]).toBe(true);
+        expect(fs.existsSync(path.join(output, "vortex.deployment.json"))).toBe(false);
+        expect(deployed).toHaveBeenCalledExactlyOnceWith(null);
+        assertIdle();
+        return;
+      }
       for (const queue of queues) void track(queue.mEndOfQueue);
       await drain();
       const mods = Object.values(h.getState().persistent.mods[game]);
@@ -271,7 +334,7 @@ test.each(["before", "during"])(
       const outputInode = fs.existsSync(deployedPath) ? fs.statSync(deployedPath).ino : null;
       expect(installed).toHaveBeenCalledExactlyOnceWith(null, "member");
       expect(deployed).toHaveBeenCalledExactlyOnceWith(null);
-      expect(waitCount).toBe(overlap ? 1 : 0);
+      expect(waitCount).toBe(previous ? 2 : overlap ? 1 : 0);
       expect(mods[0].attributes?.source).not.toBe("nexus");
       expect(mods.map((mod) => [mod.id, mod.state])).toEqual([["member", "installed"]]);
       expect(h.getState().persistent.profiles[profile.id].modState.member.enabled).toBe(true);
@@ -381,3 +444,147 @@ test("explicit deployments keep their profile, progress and errors across queued
     vi.useRealTimers();
   }
 });
+
+async function resumeXmlInstallers(
+  h: ReturnType<typeof makeApiHarness>,
+  manager: InstallManager,
+  root: string,
+  staging: string,
+  output: string,
+  profile: ReturnType<typeof makeProfile>,
+) {
+  const game = profile.gameId;
+  const source = "resumed";
+  const rules = Array.from({ length: 7 }, (_, index) =>
+    makeRule({
+      type: "requires",
+      phase: index === 0 ? 2 : 5,
+      reference: { tag: "xml-" + index, gameId: game },
+    }),
+  );
+  const earlier = makeMod({
+    id: "earlier",
+    installationPath: "earlier",
+    attributes: { referenceTag: "xml-0" },
+  });
+  fs.mkdirSync(path.join(staging, "earlier"));
+  fs.writeFileSync(path.join(staging, "earlier", "required.txt"), "prior phase");
+  const directory = path.join(root, "downloads", game);
+  fs.mkdirSync(directory, { recursive: true });
+  const fomod = path.join(root, "fomod");
+  fs.mkdirSync(fomod);
+  fs.writeFileSync(path.join(fomod, "ModuleConfig.xml"), "<config/>");
+  const archive = path.join(root, "xml.zip");
+  await new Zip().add(archive, [fomod, path.join(root, "selection.txt")]);
+  const dependencies = rules.slice(1).map((rule) => {
+    const id = rule.reference.tag;
+    fs.copyFileSync(archive, path.join(directory, id + ".zip"));
+    return {
+      reference: rule.reference,
+      download: id,
+      phase: 5,
+      lookupResults: [],
+      sessionRuleId: modRuleId(rule),
+    };
+  });
+  h.setState((state) => {
+    state.settings.downloads.path = path.dirname(directory);
+    state.settings.downloads.collectionsInstallWhileDownloading = true;
+    state.persistent.mods[game] = {
+      earlier,
+      [source]: makeMod({ id: source, type: "collection", installationPath: source, rules }),
+    };
+    state.persistent.profiles[profile.id].modState.earlier = { enabled: true, enabledTime: 1 };
+    state.persistent.downloads.files = Object.fromEntries(
+      dependencies.map(({ download: id }) => [
+        id,
+        makeDownload({
+          id,
+          game: [game],
+          state: "finished",
+          localPath: id + ".zip",
+          size: fs.statSync(archive).size,
+          modInfo: { referenceTag: id },
+        }),
+      ]),
+    );
+    Object.assign(state.session, { fomod: {} });
+    state.session.collections.activeSession = makeSession({
+      sessionId: generateCollectionSessionId(source, profile.id),
+      gameId: game,
+      collectionId: source,
+      profileId: profile.id,
+      totalRequired: 7,
+      installedCount: 1,
+      downloadedCount: 7,
+      mods: Object.fromEntries(
+        rules.map((rule, index) => [
+          modRuleId(rule),
+          makeModInstallInfo({
+            rule,
+            phase: rule.phase,
+            status: index === 0 ? "installed" : "downloaded",
+            modId: index === 0 ? earlier.id : undefined,
+          }),
+        ]),
+      ),
+    });
+  });
+  h.api.lookupModMeta = () => Bluebird.resolve([]);
+  Object.assign(h.api.ext, extendAPI(h.api, manager));
+  const wait = vi.spyOn(h.api.ext, "awaitNextPhaseDeployment");
+  const native = vi.spyOn(VortexModInstaller, "create").mockResolvedValue({
+    installAsync: async () => ({
+      instructions: [{ type: "copy", source: "selection.txt", destination: "selection.txt" }],
+    }),
+    dispose: vi.fn(),
+  } as unknown as VortexModInstaller);
+  const before = vi.fn(() => ({
+    active: manager.getActiveInstallationCount(),
+    queued: manager["mPendingInstalls"].size,
+    staging: fs.readdirSync(staging),
+  }));
+  h.api.events.on("will-deploy", before);
+  const prior = vi.fn();
+  manager.addInstaller(
+    "fixture-xml",
+    -100,
+    async () => ({ supported: true, requiredFiles: [] }),
+    (files, script, id, _progress, choices, unattended, _archive, details) => {
+      prior(fs.readFileSync(path.join(output, "required.txt"), "utf8"));
+      return installFomod(h.api, files, script, id, choices, unattended, details);
+    },
+  );
+  const work = manager["doInstallDependencies"](h.api, game, source, dependencies, false, true);
+  try {
+    await vi.waitFor(() => expect(native).toHaveBeenCalledTimes(6), { timeout: 8000 });
+    await work;
+    expect(before.mock.results[0].value).toMatchObject({ active: 0, queued: 6 });
+    expect(
+      before.mock.results[0].value.staging.filter((name: string) =>
+        name.startsWith("__vortex_install-"),
+      ),
+    ).toEqual([]);
+    expect(before).toHaveBeenCalledTimes(2);
+    expect(prior.mock.calls).toEqual(Array.from({ length: 6 }, () => ["prior phase"]));
+    expect(wait).toHaveBeenCalledTimes(6);
+    expect(native.mock.calls.every((args) => args[3] === false)).toBe(true);
+    for (const { download } of dependencies) {
+      expect(fs.readFileSync(path.join(staging, download, "selection.txt"), "utf8")).toBe(
+        "new native installation must be deployed",
+      );
+    }
+    expect(h.errorNotifications).toEqual([]);
+  } finally {
+    manager["dependencies"](game).attempts.get(source)?.cancel();
+    await work;
+    h.api.events.removeListener("will-deploy", before);
+    manager["mInstallers"] = manager["mInstallers"].filter(
+      (installer) => installer.id !== "fixture-xml",
+    );
+    h.setState((state) => {
+      state.session.collections.activeSession = undefined;
+      state.persistent.downloads.files = {};
+    });
+  }
+}
