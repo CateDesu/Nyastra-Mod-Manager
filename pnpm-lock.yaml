@@ -500,8 +500,8 @@ catalogs:
       specifier: 5.2.1
       version: 5.2.1
     minimatch:
-      specifier: 11.0.10
-      version: 11.0.10
+      specifier: 11.0.25
+      version: 11.0.25
     minimist:
       specifier: 1.2.8
       version: 1.2.8
@@ -2313,7 +2313,7 @@ importers:
         version: 4.18.1
       minimatch:
         specifier: 'catalog:'
-        version: 11.0.10(patch_hash=fac60bf90bf4a348c257ea66af167cd49338588d0d0918e9894a0fa05ccd4ccc)
+        version: 11.0.25
       react:
         specifier: 'catalog:'
         version: 18.3.1
@@ -2716,7 +2716,7 @@ importers:
         version: 5.2.1
       minimatch:
         specifier: 'catalog:'
-        version: 11.0.10(patch_hash=fac60bf90bf4a348c257ea66af167cd49338588d0d0918e9894a0fa05ccd4ccc)
+        version: 11.0.25
       modmeta-db:
         specifier: 'catalog:'
         version: https://codeload.github.com/Nexus-Mods/modmeta-db/tar.gz/daa8935b6e38e255ec192c908adfce35d47c0336(commander@6.2.1)(encoding-down@6.3.0)(express@4.22.1)(leveldown@5.6.0)(levelup@4.4.0)(supports-color@10.2.2)
@@ -3513,7 +3513,7 @@ importers:
         version: 3.1.1
       minimatch:
         specifier: 'catalog:'
-        version: 11.0.10(patch_hash=fac60bf90bf4a348c257ea66af167cd49338588d0d0918e9894a0fa05ccd4ccc)
+        version: 11.0.25
       react-bootstrap:
         specifier: 'catalog:'
         version: 0.33.1(react-dom@18.3.1)(react@18.3.1)
@@ -3817,7 +3817,7 @@ importers:
         version: 5.2.1
       minimatch:
         specifier: 'catalog:'
-        version: 11.0.10(patch_hash=fac60bf90bf4a348c257ea66af167cd49338588d0d0918e9894a0fa05ccd4ccc)
+        version: 11.0.25
       mixpanel-browser:
         specifier: 'catalog:'
         version: 2.79.0
@@ -4482,7 +4482,7 @@ importers:
         version: 5.2.1
       minimatch:
         specifier: 'catalog:'
-        version: 11.0.10(patch_hash=fac60bf90bf4a348c257ea66af167cd49338588d0d0918e9894a0fa05ccd4ccc)
+        version: 11.0.25
       mixpanel-browser:
         specifier: 'catalog:'
         version: 2.79.0
@@ -5818,6 +5818,9 @@ packages:
 
   '@isaacs/nonrecursive-glob-match@1.1.0':
     resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
+
+  '@isaacs/nonrecursive-glob-match@1.1.14':
+    resolution: {integrity: sha512-eqjzNmPw1AyLqUOgS+CPLPCYk05vmZ1yXZeUg+Mv0Fg2YTCtPWVT87/Mf9Ybmhdvp4MSpUQofsme45w6pj+p9Q==}
 
   '@jest/diff-sequences@30.0.1':
     resolution: {integrity: sha512-n5H8QLDJ47QqbCNn5SuFjCRDrOLEZ0h8vAHCK5RL9Ls7Xa8AQLa/YxAc9UjFqoEDM48muwtBGjtMY5cr0PLDCw==}
@@ -8084,6 +8087,10 @@ packages:
     resolution: {integrity: sha512-YovQ3rzhaLMIrDjNDMkNS01tea93qhEhG5xy8f6+R0l+dw3Ki+5sCoIoI942iuLZTHWogWktgwVDhU09iNEimQ==}
     engines: {node: 20 || >=22}
 
+  brace-expansion@5.1.6:
+    resolution: {integrity: sha512-5lEFQ+l0ycwynRkc7f9Cny32Pe2tmBvE2G7qtlXR+bFo270j9N0v5pUDuJQDzbzFPwVjEEijs70FMeAnv4bsSw==}
+    engines: {node: 20 || >=22}
+
   braces@3.0.3:
     resolution: {integrity: sha512-yQbXgO/OSZVD2IsiLlro+7Hf6Q18EJrKSEsdoMzKePKXct3gvD8oLcOQdIzGupr5Fj+EDe8gO/lxc1BzfMpxvA==}
     engines: {node: '>=8'}
@@ -10139,6 +10146,10 @@ packages:
 
   minimatch@11.0.10:
     resolution: {integrity: sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw==}
+    engines: {node: 20 || >=22}
+
+  minimatch@11.0.25:
+    resolution: {integrity: sha512-Oru0C4Ixg+f5WOkcNlaA3a3ZSsLFuCcAlQ0WLA38XtPK55REJF5HwH2nU/c2uCwdDf4vpzrXsYQ/Bx4oigVlVA==}
     engines: {node: 20 || >=22}
 
   minimist@1.2.8:
@@ -13681,6 +13692,8 @@ snapshots:
 
   '@isaacs/nonrecursive-glob-match@1.1.0': {}
 
+  '@isaacs/nonrecursive-glob-match@1.1.14': {}
+
   '@jest/diff-sequences@30.0.1': {}
 
   '@jridgewell/gen-mapping@0.3.13':
@@ -15763,6 +15776,10 @@ snapshots:
   bottleneck@2.19.5: {}
 
   brace-expansion@5.0.12:
+    dependencies:
+      balanced-match: 4.0.4
+
+  brace-expansion@5.1.6:
     dependencies:
       balanced-match: 4.0.4
 
@@ -17911,6 +17928,11 @@ snapshots:
     dependencies:
       '@isaacs/nonrecursive-glob-match': 1.1.0
       brace-expansion: 5.0.12
+
+  minimatch@11.0.25:
+    dependencies:
+      '@isaacs/nonrecursive-glob-match': 1.1.14
+      brace-expansion: 5.1.6
 
   minimist@1.2.8: {}
 
