@@ -416,8 +416,8 @@ catalogs:
       specifier: 1.4.0
       version: 1.4.0
     glob:
-      specifier: 14.0.7
-      version: 14.0.7
+      specifier: 15.0.14
+      version: 15.0.14
     globals:
       specifier: 17.7.0
       version: 17.7.0
@@ -866,7 +866,7 @@ importers:
         version: 9.1.0(typescript@6.0.3)(webpack@5.108.4)
       glob:
         specifier: 'catalog:'
-        version: 14.0.7(patch_hash=828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8)
+        version: 15.0.14
       globals:
         specifier: 'catalog:'
         version: 17.7.0
@@ -3754,7 +3754,7 @@ importers:
         version: 1.4.0
       glob:
         specifier: 'catalog:'
-        version: 14.0.7(patch_hash=828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8)
+        version: 15.0.14
       got:
         specifier: 'catalog:'
         version: 15.0.5
@@ -4425,7 +4425,7 @@ importers:
         version: 1.4.0
       glob:
         specifier: 'catalog:'
-        version: 14.0.7(patch_hash=828b926e0fe2577155448f79db253a2de8acb4131f9db06d2643737d817527b8)
+        version: 15.0.14
       graphlib:
         specifier: 'catalog:'
         version: 2.1.8
@@ -9257,6 +9257,10 @@ packages:
     resolution: {integrity: sha512-ob8P0VbyEjcLG2ycNYmzYhZj65kkcN5b7tt5moGhTq3rkXtuU8MB+i0GIzPtLnSHVF2DkK4M+nQRojDvsOGVJw==}
     engines: {node: 18 || 20 || >=22}
 
+  glob@15.0.14:
+    resolution: {integrity: sha512-JkjkvDiWnQ5FkEJrS8ttopgKak3MZMshiBVQBEEiisSdiw1bcE8rGmAz/WkfLXNU9XljJwpWyqvZQIlyg5YTgw==}
+    engines: {node: 20 || >=22}
+
   globals@17.7.0:
     resolution: {integrity: sha512-Czmyns5dUsq4seFBR/Kdydhmo8y9kC79hiSkPn0YcGtNnYWnrgt0vjrSjx9tspoDGWm2CMarffRuLjM4xUz8xg==}
     engines: {node: '>=18'}
@@ -10545,6 +10549,7 @@ packages:
 
   openapi-typescript@7.13.0:
     resolution: {integrity: sha512-EFP392gcqXS7ntPvbhBzbF8TyBA+baIYEm791Hy5YkjDYKTnk/Tn5OQeKm5BIZvJihpp8Zzr4hzx0Irde1LNGQ==}
+    deprecated: openapi-typescript is in maintenance mode, and will not be getting any new updates or security fixes. please move to an alternative package.
     hasBin: true
     peerDependencies:
       typescript: ^5.x
@@ -10672,6 +10677,10 @@ packages:
   path-scurry@3.0.0:
     resolution: {integrity: sha512-1pTbQqH1wIwMi/eleQ5leFTTCkzFsPcgXNjwOA8YGGW/W4/kHT3dssE7Z6NH+zuqNLOzOB0uaD61yl7cAcVhgg==}
     engines: {node: 18 || 20 || >=22}
+
+  path-scurry@4.1.8:
+    resolution: {integrity: sha512-Mv6fY5Eyc8PaF4BzBYbAWaTzpcF8nEzFF9O6hRVuiPI7TdJg5HYVtqgkilP8HbGAHpfHzI5jtlaB8GDKFMAr3Q==}
+    engines: {node: 20 || >=22}
 
   path-to-regexp@0.1.13:
     resolution: {integrity: sha512-A/AGNMFN3c8bOlvV9RreMdrv7jsmF9XIfDeCd87+I8RNg6s78BhJxMu69NEMHBSJFxKidViTEdruRwEk/WIKqA==}
@@ -17103,6 +17112,11 @@ snapshots:
       minipass: 7.1.3
       path-scurry: 3.0.0
 
+  glob@15.0.14:
+    dependencies:
+      minimatch: 11.0.30(patch_hash=7851e44bad48a49e780bf5c4856e3d54ccf9072f88b0367a0699df6703e2fe7c)
+      path-scurry: 4.1.8
+
   globals@17.7.0: {}
 
   goober@2.1.18(csstype@3.2.3):
@@ -18451,6 +18465,8 @@ snapshots:
     dependencies:
       lru-cache: 11.5.3
       minipass: 7.1.3
+
+  path-scurry@4.1.8: {}
 
   path-to-regexp@0.1.13: {}
 

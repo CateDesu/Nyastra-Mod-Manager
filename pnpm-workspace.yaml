@@ -149,7 +149,7 @@ catalog:
   fork-ts-checker-webpack-plugin: 9.1.0
   fs-extra: 9.1.0
   fuzzball: 1.4.0
-  glob: 14.0.7
+  glob: 15.0.14
   globals: 17.7.0
   got: 15.0.5
   graphlib: 2.1.8
