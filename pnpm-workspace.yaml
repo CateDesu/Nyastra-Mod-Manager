@@ -164,7 +164,7 @@ catalog:
   immutability-helper: 3.1.1
   ini: 6.0.0
   interweave: 12.9.0
-  js-yaml: 4.3.2
+  js-yaml: 4.3.3
   json-loader: 0.5.7
   json-socket: github:foi/node-json-socket#d56c8e2938fa4284c4001b815d9b6e4a92b5c07b
   jsonwebtoken: 9.0.3
