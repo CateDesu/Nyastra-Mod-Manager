@@ -737,8 +737,8 @@ catalogs:
       specifier: 3.0.3
       version: 3.0.3
     ws:
-      specifier: 7.5.14
-      version: 7.5.14
+      specifier: 7.5.16
+      version: 7.5.16
     xml2js:
       specifier: 0.5.0
       version: 0.5.0
@@ -3967,7 +3967,7 @@ importers:
         version: 3.0.3
       ws:
         specifier: 'catalog:'
-        version: 7.5.14
+        version: 7.5.16
       xml2js:
         specifier: 'catalog:'
         version: 0.5.0
@@ -4635,7 +4635,7 @@ importers:
         version: 3.0.3
       ws:
         specifier: 'catalog:'
-        version: 7.5.14
+        version: 7.5.16
       xml2js:
         specifier: 'catalog:'
         version: 0.5.0
@@ -12304,8 +12304,8 @@ packages:
   write-file-atomic@3.0.3:
     resolution: {integrity: sha512-AvHcyZ5JnSfq3ioSyjrBkH9yW4m7Ayk8/9My/DD9onKeu/94fwrMocemO2QAJFAlnnDN+ZDS+ZjAR5ua1/PV/Q==}
 
-  ws@7.5.14:
-    resolution: {integrity: sha512-u9Oi2nQ8SZnTUAf6spLLKF5TyqoG3Nbbrd4ai6Sjo4P24bycDewhQqtNMIg4bFpnpH/TD4qk4IuAVhT0HIIqug==}
+  ws@7.5.16:
+    resolution: {integrity: sha512-8CbXTtQSYrAg8TnuSFQ6ZDRN/hNd5hgzFIaB5M+qintUkMQdDJZ0tfKFUP7J4ZMpv4QKhSohzr+DJvxOJx75PQ==}
     engines: {node: '>=8.3.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -20147,7 +20147,7 @@ snapshots:
       signal-exit: 3.0.7
       typedarray-to-buffer: 3.1.5
 
-  ws@7.5.14: {}
+  ws@7.5.16: {}
 
   ws@8.23.1: {}
 
